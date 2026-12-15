@@ -75,7 +75,8 @@ class DesktopController(QtCore.QObject):
         p.drawText(pix.rect(), QtCore.Qt.AlignmentFlag.AlignCenter, "F")
         p.end()
         tray = QtWidgets.QSystemTrayIcon(QtGui.QIcon(pix), self.window)
-        menu = QtWidgets.QMenu()
+        menu = QtWidgets.QMenu(self.window)
+        self._tray_menu = menu
         a_show = menu.addAction(tr(self._settings.language, "tray_show"))
         a_clear = menu.addAction(tr(self._settings.language, "tray_clear"))
         menu.addSeparator()
@@ -267,10 +268,11 @@ class DesktopController(QtCore.QObject):
         if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return
         save_settings(self._settings)
-        if self._settings.hotkey != old_hotkey:
-            self.hotkey.register(self._settings.hotkey)
         if self._settings.always_on_top != old_top:
             self.window.set_topmost(self._settings.always_on_top)
+            self.hotkey.register(self._settings.hotkey)
+        elif self._settings.hotkey != old_hotkey:
+            self.hotkey.register(self._settings.hotkey)
         self.window.retranslate()
         if (
             self._settings.port != old_port
@@ -291,6 +293,7 @@ class DesktopController(QtCore.QObject):
         self._settings.always_on_top = on_top
         save_settings(self._settings)
         self.window.set_topmost(on_top)
+        self.hotkey.register(self._settings.hotkey)
 
     def shutdown(self) -> None:
         if self._shut_down:
