@@ -24,12 +24,15 @@ pub mod background;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod launcher;
 pub mod uia;
 pub mod winlist;
 
 #[cfg(windows)]
 pub mod win;
 
+use freefall_client_core::backend::Backends;
+use freefall_client_core::bridge;
 use freefall_client_core::fakes;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
@@ -50,10 +53,17 @@ pub fn disclosure(a: &Args) -> String {
     )
 }
 
-/// The binary: `--fake` runs the fake backends on any OS; otherwise the real
-/// Windows backends (Windows only).
+/// The binary: `--list-windows` prints visible windows JSON, `--stdio` runs the
+/// interactive desktop companion bridge, `--fake` runs the fake backends on any OS,
+/// otherwise the real Windows CLI backends.
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 1 && args[0] == "--list-windows" {
+        return list_windows_cmd();
+    }
+    if args.len() == 1 && args[0] == "--stdio" {
+        return bridge::run_stdio(CLIENT_NAME, disclosure, real_for_stdio);
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -80,6 +90,40 @@ pub fn main() -> i32 {
             1
         }
     }
+}
+
+#[cfg(windows)]
+fn list_windows_cmd() -> i32 {
+    if let Err(e) = win::init() {
+        eprintln!("error: {e}");
+        return 1;
+    }
+    println!("{}", bridge::format_windows_json(&win::probe::list_windows()));
+    0
+}
+
+#[cfg(not(windows))]
+fn list_windows_cmd() -> i32 {
+    println!("[]");
+    0
+}
+
+#[cfg(windows)]
+fn real_for_stdio(private: Option<&str>) -> Result<(Backends, RunHooks), String> {
+    win::init()?;
+    let target = private.map(win::find_target).transpose()?;
+    let backends = win::backends(target)?;
+    let monitor = win::monitor::Monitor::start()?;
+    let hooks = RunHooks {
+        target: target.unwrap_or(FAKE_TARGET),
+        user_events: Box::new(move || monitor.drain()),
+    };
+    Ok((backends, hooks))
+}
+
+#[cfg(not(windows))]
+fn real_for_stdio(_private: Option<&str>) -> Result<(Backends, RunHooks), String> {
+    Err("the real Windows backends run on Windows only; use fake=true in --stdio here".into())
 }
 
 #[cfg(windows)]

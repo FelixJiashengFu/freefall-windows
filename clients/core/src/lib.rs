@@ -7,6 +7,7 @@
 //! backends behind the traits in [`backend`].
 
 pub mod backend;
+pub mod bridge;
 pub mod fakes;
 pub mod lines;
 pub mod media;

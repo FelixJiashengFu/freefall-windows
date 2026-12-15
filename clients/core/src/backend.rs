@@ -56,6 +56,11 @@ pub trait Input {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String>;
+    /// Open or bring forward an app or folder by name (`open "Name"`).
+    /// Returns `observed.via` (or an error when unsupported on this client).
+    fn open(&mut self, _target: &str, _activate: bool) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A
     /// backend that posts system input tracks them, leaves them out of its
     /// "user holds a modifier" check, and lets go of them in `release_all`.

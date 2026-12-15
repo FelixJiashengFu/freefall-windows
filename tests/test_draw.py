@@ -8,11 +8,11 @@ planner is the scripted fake provider and the test plays the client.
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from tempfile import TemporaryDirectory
+from pathlib import Path
 
 import pytest
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
+
+from ws_test_server import socket_dir, ws_connection
 
 from freefall import draw
 from freefall.brain.prompt import DRAW_SECTION, DRAW_VISIBLE_NOTE, GUIDE_PROMPT, GUIDE_PROMPT_V1, system_prompt
@@ -280,9 +280,11 @@ def test_repeated_draw_feedback_is_dropped():
 # ----------------------------------------------------------------- prompts
 def test_prompts_offer_drawing_only_to_clients_that_draw():
     assert DRAW_SECTION in system_prompt() and DRAW_SECTION not in system_prompt(draw=False)
-    guide = system_prompt(guide=True)
+    guide = system_prompt(guide=True, platform="macos")
     assert guide == GUIDE_PROMPT and 'answer "text"' in guide and "Start with answer" in guide
-    assert system_prompt(guide=True, draw=False) == GUIDE_PROMPT_V1
+    assert system_prompt(guide=True, draw=False, platform="macos") == GUIDE_PROMPT_V1
+    win_guide = system_prompt(guide=True, platform="windows")
+    assert "Windows computer" in win_guide and 'answer "text"' in win_guide and "Start with answer" in win_guide
     assert DRAW_VISIBLE_NOTE in system_prompt(draw_visible=True) and DRAW_VISIBLE_NOTE not in system_prompt()
     assert DRAW_VISIBLE_NOTE not in system_prompt(draw=False, draw_visible=True)
     assert "box #N" in system_prompt(guide=True, elements=True) and "box #N" not in system_prompt(
@@ -294,10 +296,11 @@ def test_prompts_offer_drawing_only_to_clients_that_draw():
 @asynccontextmanager
 async def client(mode="guide", capabilities=("ax.query", "ax.elements", "draw", "draw.visible"), target="FixtureApp"):
     hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        path = tmp + "/ws"
-        async with unix_serve(hub.websocket, path), unix_connect(path, uri="ws://localhost/v1/session") as ws:
-            create = dict(mode=mode, modes=["dry-run", "background", mode], capabilities=list(capabilities))
+    with socket_dir() as tmp:
+        async with ws_connection(hub.websocket, Path(tmp) / "ws") as ws:
+            create = dict(
+                mode=mode, modes=["dry-run", "background", mode], capabilities=list(capabilities), platform="macos"
+            )
             if target:
                 create["target_app"] = target
             await send(ws, "session.create", **create)

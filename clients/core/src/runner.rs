@@ -26,6 +26,7 @@ pub struct Args {
     pub mode: Mode,
     pub private: Option<String>,
     pub fake: bool,
+    pub drive_consent: bool,
     pub seconds: u64,
 }
 
@@ -36,6 +37,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         mode: Mode::DryRun,
         private: None,
         fake: false,
+        drive_consent: false,
         seconds: 30,
     };
     let mut it = args.iter();
@@ -48,19 +50,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--drive-consent" => a.drive_consent = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
+    if a.mode == Mode::Drive && !a.drive_consent {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
     Ok(a)
@@ -137,6 +132,7 @@ pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String
 pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks) -> Result<Vec<String>, String> {
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.drive_consent = a.drive_consent;
     if let Some(name) = &a.private {
         cfg.scope = CaptureScope::Private {
             display: 1,

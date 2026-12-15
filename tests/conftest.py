@@ -22,8 +22,6 @@ MAC_ZOOM = "expects the macOS zoom shortcuts (cmd+= and cmd+-); a Windows brain 
 LOOPBACK = "the no-network guard trips on the Windows event loop's loopback socket pair"
 
 WINDOWS_KNOWN_FAILURES: dict[str, str] = {
-    # tests/test_bench_client.py
-    "tests/test_bench_client.py::test_client_up_closes_the_log_and_reaps_the_child_when_it_never_connects": "starts a shell script as the client; Windows cannot run it directly",
     # tests/test_chatgpt_provider.py
     "tests/test_chatgpt_provider.py::test_a_cloned_repo_config_cannot_choose_the_codex_binary": "writes a Windows path into TOML unescaped",
     "tests/test_chatgpt_provider.py::test_a_codex_that_cannot_turn_off_the_shell_is_refused": POSIX_UID,
@@ -84,8 +82,6 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_server.py::test_confirmation_approval_and_task_events": MAC_KEYS,
     "tests/test_server.py::test_consent_confirmation_and_revocation": MAC_KEYS,
     "tests/test_server.py::test_held_modifier_runs_without_confirmation_but_delete_asks": MAC_KEYS,
-    # tests/test_windows_control.py
-    "tests/test_windows_control.py::test_windows_serve_and_bridge_end_to_end": "known gap: times out on the hosted Windows runner; needs a real Windows machine",
 }
 
 

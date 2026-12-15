@@ -15,8 +15,11 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
+
+static DESKTOP_LOCK: Mutex<()> = Mutex::new(());
 
 use freefall_client_core::backend::{Accessibility, AxAction, Capture, Frame};
 use freefall_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
@@ -181,6 +184,7 @@ fn values(nodes: &[AxNode], out: &mut Vec<String>) {
 
 #[test]
 fn private_background_session_types_and_presses_through_ui_automation() {
+    let _guard = DESKTOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled() {
         return;
     }
@@ -305,6 +309,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
 
 #[test]
 fn full_screen_capture_sends_the_primary_display() {
+    let _guard = DESKTOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled() {
         return;
     }
@@ -320,6 +325,7 @@ fn full_screen_capture_sends_the_primary_display() {
 
 #[test]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
+    let _guard = DESKTOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled() {
         return;
     }
@@ -365,6 +371,7 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
 /// this drives the real input backend directly on the runner's desktop.
 #[test]
 fn drive_holds_are_tracked_released_and_kept_on_the_target() {
+    let _guard = DESKTOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled() {
         return;
     }

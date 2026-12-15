@@ -4,6 +4,7 @@
 
 use std::ffi::c_void;
 
+use freefall_client_core::bridge::WindowEntry;
 use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
@@ -12,7 +13,7 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
+    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
@@ -192,6 +193,42 @@ fn raw_window(h: HWND) -> RawWindow {
 /// Visible top-level windows with their app instance, topmost first.
 pub fn windows() -> Vec<(isize, WindowInfo)> {
     winlist::window_infos(&raw_windows(), &start_time)
+}
+
+fn window_title(h: HWND) -> String {
+    let mut buf = [0u16; 512];
+    // SAFETY: valid buffer; stale handles return 0.
+    let n = unsafe { GetWindowTextW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// Enumerate visible non-cloaked top-level application windows for the desktop UI picker.
+pub fn list_windows() -> Vec<WindowEntry> {
+    let mut out = Vec::new();
+    let mut seen_pids = std::collections::HashSet::new();
+    for (h_raw, info) in windows() {
+        let pid = info.owner.pid;
+        if !seen_pids.insert(pid) {
+            continue;
+        }
+        let exe = image_path(pid)
+            .and_then(|p| {
+                std::path::Path::new(&p)
+                    .file_name()
+                    .map(|f| f.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| format!("pid:{pid}"));
+        let title = window_title(hwnd(h_raw));
+        let [x, y, w, h] = info.rect;
+        out.push(WindowEntry {
+            pid,
+            exe,
+            title,
+            hwnd: h_raw,
+            rect: [x as i64, y as i64, w as i64, h as i64],
+        });
+    }
+    out
 }
 
 /// The real process probe for the frame guard.

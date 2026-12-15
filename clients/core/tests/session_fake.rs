@@ -524,3 +524,88 @@ fn client_state_never_names_another_app() {
     c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
 }
+
+#[test]
+fn draw_capability_overlay_secure_field_single_esc_and_audio() {
+    use freefall_client_core::session::SessionEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(Some(APP));
+    h.tree.borrow_mut().push(AxNode {
+        role: "field".into(),
+        title: Some("Password".into()),
+        secure: true,
+        owner: Some(APP),
+        rect: [100, 100, 120, 30],
+        ..Default::default()
+    });
+    h.tree.borrow_mut().push(button("Submit", [300, 200, 80, 30], true));
+
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Guide;
+    cfg.enable_draw = true;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "FixtureApp".into(),
+    };
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    let events: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let ev_sink = events.clone();
+    c.set_event_sink(Box::new(move |ev| match ev {
+        SessionEvent::OverlayDraw(v) => ev_sink
+            .borrow_mut()
+            .push(format!("draw:{}", v["verb"].as_str().unwrap_or_default())),
+        SessionEvent::OverlayClear { by } => ev_sink.borrow_mut().push(format!("clear:{by}")),
+        _ => {}
+    }));
+    c.set_confirm_handler(Box::new(|r| r.confirm_id == "yes-1"));
+
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    assert!(create["capabilities"].as_array().unwrap().contains(&json!("draw")));
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+
+    // Draw over the Submit button (#1 because password field is excluded from table) succeeds in Guide mode,
+    // while drawing over the secure field's rect fails closed with `draw_secure_field`.
+    let el = json!({"table": "t1", "n": 1});
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "d1", "line": "box #1 \"Click\" @btn keep", "frame_seq": 1, "mode": "guide", "element": el},
+            {"cmd_id": "d2", "line": "box 105 105 40 20", "frame_seq": 1, "mode": "guide"},
+        ]),
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("overlay"), "{r:?}");
+    assert!(r[1]["error"].as_str().unwrap().contains("draw_secure_field"), "{r:?}");
+    assert_eq!(events.borrow().as_slice(), ["draw:box"]);
+
+    // Single Esc clears drawings and notifies the brain (`draw.event`), without killing the session.
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(brain.expect("draw.event"), json!({"kind": "cleared", "by": "user"}));
+    assert!(!c.stopped());
+    assert_eq!(events.borrow().as_slice(), ["draw:box", "clear:user"]);
+
+    // Confirm handler respects caller decision.
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "yes-1", "summary": "ok?", "countdown_s": 5}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "yes-1", "approved": true})
+    );
+
+    // Audio streaming emits MediaKind::AudioIn (kind=2) + input.audio.end.
+    c.send_audio_pcm(&vec![0u8; 3840]).unwrap();
+    assert_eq!(brain.expect("media"), json!({"kind": 2, "seq": 1}));
+    assert_eq!(brain.expect("media"), json!({"kind": 2, "seq": 2}));
+    assert_eq!(brain.expect("input.audio.end"), json!({}));
+}

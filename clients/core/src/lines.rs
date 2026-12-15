@@ -86,10 +86,28 @@ pub enum Line {
     Open {
         target: String,
     },
-    /// say, done, note, task, inspect, point: nothing is posted.
+    /// Overlay drawing command (circle, box, arrow, step, label, card, answer, pen, marker, erase, clear, point X Y).
+    /// Never posts input; runs in every mode including Guide.
+    Draw(DrawCommand),
+    /// say, done, note, task, inspect, point "instruction": nothing is posted.
     NoInput {
         verb: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawCommand {
+    pub verb: String,
+    pub raw: String,
+    pub element_n: Option<u32>,
+    pub step_n: Option<i64>,
+    pub nums: Vec<i64>,
+    pub text: Option<String>,
+    pub id: Option<String>,
+    pub color: Option<String>,
+    pub width: Option<i64>,
+    pub keep: bool,
+    pub straight: bool,
 }
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
@@ -113,8 +131,11 @@ impl Line {
             _ => None,
         }
     }
+    pub fn is_draw(&self) -> bool {
+        matches!(self, Line::Draw(_))
+    }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Draw(_))
     }
 }
 
@@ -235,8 +256,175 @@ fn canonical(verb: &str) -> &str {
         "sleep" => "wait",
         "finish" => "done",
         "write" => "type",
+        "rect" | "rectangle" => "box",
+        "oval" => "ellipse",
+        "polyline" => "stroke",
+        "highlighter" => "marker",
+        "badge" => "step",
+        "eraser" => "erase",
+        "callout" => "card",
         v => v,
     }
+}
+
+fn is_draw_verb(verb: &str) -> bool {
+    matches!(
+        verb,
+        "box"
+            | "highlight"
+            | "circle"
+            | "ellipse"
+            | "line"
+            | "arrow"
+            | "stroke"
+            | "step"
+            | "label"
+            | "card"
+            | "text"
+            | "pen"
+            | "marker"
+            | "erase"
+            | "clear"
+            | "answer"
+    )
+}
+
+/// Split space/comma-separated tokens while preserving quoted strings intact.
+fn draw_tokens(s: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        while i < chars.len() && (chars[i].is_whitespace() || chars[i] == ',') {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        if matches!(chars[i], '"' | '\'') {
+            let quote = chars[i];
+            let start = i;
+            i += 1;
+            let mut escaped = false;
+            let mut closed = false;
+            while i < chars.len() {
+                let c = chars[i];
+                i += 1;
+                if !escaped && c == quote {
+                    closed = true;
+                    break;
+                }
+                escaped = !escaped && c == '\\';
+            }
+            if !closed {
+                return Err("unterminated string".into());
+            }
+            out.push(chars[start..i].iter().collect());
+        } else {
+            let start = i;
+            while i < chars.len() && !chars[i].is_whitespace() && chars[i] != ',' {
+                i += 1;
+            }
+            out.push(chars[start..i].iter().collect());
+        }
+    }
+    Ok(out)
+}
+
+fn parse_draw(verb: &str, rest: &str, raw: &str) -> Result<DrawCommand, String> {
+    let toks = draw_tokens(rest)?;
+    let mut i = 0;
+    let mut step_n = None;
+    if verb == "step" {
+        let k = int(toks.get(i).map(String::as_str))?;
+        step_n = Some(k);
+        i += 1;
+    }
+    let mut element_n = None;
+    let mut nums = Vec::new();
+    if let Some(tok) = toks.get(i)
+        && tok.starts_with('#')
+    {
+        let (n, tail) = element_id(tok)?;
+        if !tail.is_empty() {
+            return Err("bad element id".into());
+        }
+        element_n = Some(n);
+        i += 1;
+    } else {
+        while let Some(tok) = toks.get(i) {
+            if let Ok(n) = int(Some(tok.as_str())) {
+                nums.push(n);
+                i += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    let mut text = None;
+    if let Some(tok) = toks.get(i)
+        && is_quoted(tok)
+    {
+        text = Some(unquote(tok)?);
+        i += 1;
+    }
+    let mut id = None;
+    let mut color = None;
+    let mut width = None;
+    let mut keep = false;
+    let mut straight = false;
+    for opt in &toks[i..] {
+        let lower = opt.to_ascii_lowercase();
+        if let Some(name) = opt.strip_prefix('@') {
+            if !name.is_empty() {
+                id = Some(name.to_string());
+            }
+        } else if let Some(val) = opt.strip_prefix("id=") {
+            if !val.is_empty() {
+                id = Some(val.to_string());
+            }
+        } else if lower == "keep" {
+            keep = true;
+        } else if lower == "straight" {
+            straight = true;
+        } else if let Some(c) = opt.strip_prefix("color=").or_else(|| opt.strip_prefix("colour=")) {
+            color = Some(c.to_ascii_lowercase());
+        } else if let Some(w) = lower.strip_prefix("width=") {
+            width = int(Some(w)).ok();
+        } else if matches!(
+            lower.as_str(),
+            "red"
+                | "orange"
+                | "yellow"
+                | "green"
+                | "mint"
+                | "teal"
+                | "cyan"
+                | "blue"
+                | "indigo"
+                | "purple"
+                | "pink"
+                | "brown"
+                | "gray"
+                | "white"
+                | "black"
+        ) {
+            color = Some(lower);
+        }
+    }
+    Ok(DrawCommand {
+        verb: verb.to_string(),
+        raw: raw.to_string(),
+        element_n,
+        step_n,
+        nums,
+        text,
+        id,
+        color,
+        width,
+        keep,
+        straight,
+    })
 }
 
 pub fn parse(line: &str) -> Result<Line, String> {
@@ -335,7 +523,17 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
-        "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
+        "inspect" | "say" | "done" | "note" | "task" => Line::NoInput { verb: verb.into() },
+        "point" => {
+            let toks = draw_tokens(rest)?;
+            let first = toks.first().map(String::as_str).unwrap_or("");
+            if first.starts_with('#') || int(Some(first)).is_ok() {
+                Line::Draw(parse_draw("point", rest, line)?)
+            } else {
+                Line::NoInput { verb: "point".into() }
+            }
+        }
+        v if is_draw_verb(v) => Line::Draw(parse_draw(v, rest, line)?),
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     })
@@ -474,6 +672,34 @@ mod tests {
             }
         );
         assert!(open.posts_input(), "open acts, so the mode gate applies");
+    }
+
+    #[test]
+    fn parses_draw_lines_without_posting_input() {
+        let b = parse(r#"box #2 "Then this" @go color=red keep"#).unwrap();
+        assert!(!b.posts_input());
+        match b {
+            Line::Draw(d) => {
+                assert_eq!(d.verb, "box");
+                assert_eq!(d.element_n, Some(2));
+                assert_eq!(d.text.as_deref(), Some("Then this"));
+                assert_eq!(d.id.as_deref(), Some("go"));
+                assert_eq!(d.color.as_deref(), Some("red"));
+                assert!(d.keep);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(parse("clear").unwrap(), Line::Draw(d) if d.verb == "clear"));
+        assert!(
+            matches!(parse("erase @go").unwrap(), Line::Draw(d) if d.verb == "erase" && d.id.as_deref() == Some("go"))
+        );
+        assert!(
+            matches!(parse(r#"answer "1. Click\n2. Done""#).unwrap(), Line::Draw(d) if d.verb == "answer" && d.text.as_deref() == Some("1. Click\n2. Done"))
+        );
+        assert!(
+            matches!(parse(r#"point 10 20 "Here""#).unwrap(), Line::Draw(d) if d.verb == "point" && d.nums == vec![10, 20])
+        );
+        assert!(matches!(parse(r#"point "find Save""#).unwrap(), Line::NoInput { verb } if verb == "point"));
     }
 
     #[test]

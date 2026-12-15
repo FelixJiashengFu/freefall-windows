@@ -18,14 +18,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNOACTIVATE,
+    SW_SHOWNORMAL, WindowFromPoint,
 };
+use windows::core::PCWSTR;
 
 use super::probe;
 use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
+use crate::launcher::{self, LaunchTarget};
 use crate::winlist;
 
 /// Holds what the agent holds down in drive mode, so the modifier guard
@@ -271,6 +275,33 @@ impl Input for WinInput {
             Mode::Drive => self.drive(events, target),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }
+    }
+
+    fn open(&mut self, target: &str, activate: bool) -> Result<&'static str, String> {
+        let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+        let resolved = launcher::resolve(target, home.as_deref(), |p| p.is_dir())?;
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let show = if activate { SW_SHOWNORMAL } else { SW_SHOWNOACTIVATE };
+        let op_w = wide("open");
+        let (file_w, params_w) = match &resolved {
+            LaunchTarget::App { executable } => (wide(executable), None),
+            LaunchTarget::Folder { path } => (wide("explorer.exe"), Some(wide(path))),
+        };
+        // SAFETY: null-terminated UTF-16 strings outlive the ShellExecuteW call.
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(op_w.as_ptr()),
+                PCWSTR(file_w.as_ptr()),
+                params_w.as_ref().map(|p| PCWSTR(p.as_ptr())).unwrap_or(PCWSTR::null()),
+                PCWSTR::null(),
+                show,
+            )
+        };
+        if (res.0 as isize) <= 32 {
+            return Err(format!("open_failed: Windows returned code {}", res.0 as isize));
+        }
+        Ok("hid-events")
     }
 
     fn held(&self) -> Vec<String> {

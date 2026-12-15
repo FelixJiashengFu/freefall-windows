@@ -544,7 +544,7 @@ class Brain:
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
-        self._report(cmd, res.events, verdict, timing)
+        self._report(cmd, res.events, verdict, timing, error=res.error)
         if cmd.verb == "open" and res.error is None:
             self._opened = cmd.args["text"]
         if res.error:
@@ -617,7 +617,15 @@ class Brain:
         self.last_point = result
         self._finish_timing(timing)
 
-    def _report(self, cmd: Command, events: list[OSEvent], verdict: Verdict, timing: ActionTiming) -> None:
+    def _report(
+        self,
+        cmd: Command,
+        events: list[OSEvent],
+        verdict: Verdict,
+        timing: ActionTiming,
+        *,
+        error: str | None = None,
+    ) -> None:
         gate = verdict.action
         if verdict.risk is not None:
             gate += f" risk={verdict.risk:.2f} ({verdict.backend}, {verdict.decision_ms:.0f} ms)"
@@ -628,6 +636,8 @@ class Brain:
             prefix = "would post" if self.cfg.dry_run else "posted"
             self.print(f"  {prefix}: {evs}")
         self.print(f"  gate: {gate} | {timing.format()}")
+        if error:
+            self.print(f"  error: {error}")
 
     def _finish_timing(self, timing: ActionTiming) -> None:
         self.timings.append(timing)

@@ -12,12 +12,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
-use crate::lines::{self, Line};
+use crate::lines::{self, DrawCommand, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, EVENT_TAG, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -31,6 +31,8 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Advertise `draw` capability in `session.create` (for GUI clients with overlay).
+    pub enable_draw: bool,
 }
 
 impl ClientConfig {
@@ -42,12 +44,31 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            enable_draw: false,
         }
     }
 }
 
+/// Real-time events emitted to an embedded host (e.g. Windows `--stdio` bridge).
+#[derive(Debug, Clone)]
+pub enum SessionEvent {
+    SessionCreated(SessionCreated),
+    Label(LabelUpdated),
+    Say(String),
+    TaskUpdated(TaskUpdated),
+    CommandResults(Vec<CommandResult>),
+    OverlayDraw(Value),
+    OverlayClear { by: String },
+    Error { code: String, message: String },
+    Stopped { reason: String },
+}
+
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
+/// Interactive confirmation prompt handler (`confirm.request` -> approved).
+pub type ConfirmHandler = Box<dyn FnMut(&ConfirmRequest) -> bool>;
+/// Real-time session event listener.
+pub type EventSink = Box<dyn FnMut(SessionEvent)>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -64,7 +85,10 @@ pub struct Client<T: Transport> {
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
+    last_secure_rects: Vec<[i64; 4]>,
     table_serial: u32,
+    audio_seq: u32,
+    active_drawings: bool,
     arbiter: InputArbiter,
     in_flight: Vec<String>,
     stopped: bool,
@@ -72,6 +96,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    confirm_handler: Option<ConfirmHandler>,
+    event_sink: Option<EventSink>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -94,15 +120,34 @@ impl<T: Transport> Client<T> {
             guard,
             tables: VecDeque::new(),
             last_table: None,
+            last_secure_rects: Vec::new(),
             table_serial: 0,
+            audio_seq: 0,
+            active_drawings: false,
             arbiter: InputArbiter::new(),
             in_flight: Vec::new(),
             stopped: false,
             monitor: None,
+            confirm_handler: None,
+            event_sink: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+        }
+    }
+
+    pub fn set_confirm_handler(&mut self, handler: ConfirmHandler) {
+        self.confirm_handler = Some(handler);
+    }
+
+    pub fn set_event_sink(&mut self, sink: EventSink) {
+        self.event_sink = Some(sink);
+    }
+
+    fn emit(&mut self, ev: SessionEvent) {
+        if let Some(sink) = self.event_sink.as_mut() {
+            sink(ev);
         }
     }
 
@@ -138,6 +183,9 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        if self.cfg.enable_draw {
+            capabilities.push(CAPABILITY_DRAW.to_string());
+        }
         let create = SessionCreate {
             client: self.cfg.client_name.clone(),
             displays: self.b.capture.displays(),
@@ -165,6 +213,36 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Stream 24 kHz mono little-endian PCM16 audio frames followed by `input.audio.end`.
+    pub fn send_audio_pcm(&mut self, pcm_24k_mono: &[u8]) -> Result<(), String> {
+        const CHUNK_BYTES: usize = 1920; // 40 ms at 24 kHz mono 16-bit
+        if !pcm_24k_mono.is_empty() {
+            for chunk in pcm_24k_mono.chunks(CHUNK_BYTES) {
+                self.audio_seq += 1;
+                let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, chunk);
+                self.t.send_binary(frame)?;
+            }
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
+    /// Clear overlay drawings locally and notify the brain when `draw` is enabled.
+    pub fn send_draw_cleared(&mut self) -> Result<(), String> {
+        self.active_drawings = false;
+        self.emit(SessionEvent::OverlayClear { by: "user".into() });
+        if self.cfg.enable_draw {
+            self.send(
+                ev::DRAW_EVENT,
+                &DrawEvent {
+                    kind: "cleared".into(),
+                    ids: None,
+                    by: Some("user".into()),
+                },
+            )?;
+        }
+        Ok(())
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -224,6 +302,8 @@ impl<T: Transport> Client<T> {
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
+        self.last_secure_rects.clear();
+        collect_secure_rects(&tree, &mut self.last_secure_rects);
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
@@ -275,10 +355,34 @@ impl<T: Transport> Client<T> {
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
         match event {
-            BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
-            BrainEvent::Label(l) => self.labels.push(l.label.clone()),
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::SessionCreated(c) => {
+                self.session = Some(c.session.clone());
+                self.emit(SessionEvent::SessionCreated(c.clone()));
+            }
+            BrainEvent::Label(l) => {
+                self.labels.push(l.label.clone());
+                self.emit(SessionEvent::Label(l.clone()));
+            }
+            BrainEvent::Say(s) => {
+                self.said.push(s.text.clone());
+                self.emit(SessionEvent::Say(s.text.clone()));
+            }
+            BrainEvent::Error(e) => {
+                self.log.push(format!("brain error {}: {}", e.code, e.message));
+                self.emit(SessionEvent::Error {
+                    code: e.code.clone(),
+                    message: e.message.clone(),
+                });
+            }
+            BrainEvent::InkDraw(ink) => {
+                if ink.shape == "clear" {
+                    self.active_drawings = false;
+                    self.emit(SessionEvent::OverlayClear { by: "brain".into() });
+                } else if let Some(payload) = self.map_ink_draw(ink) {
+                    self.active_drawings = true;
+                    self.emit(SessionEvent::OverlayDraw(payload));
+                }
+            }
             BrainEvent::Commands(c) => {
                 let mut results: Vec<CommandResult> = Vec::new();
                 for (i, cmd) in c.cmds.iter().enumerate() {
@@ -301,10 +405,17 @@ impl<T: Transport> Client<T> {
                 }
                 self.in_flight.clear();
                 self.results.extend(results.iter().cloned());
+                self.emit(SessionEvent::CommandResults(results.clone()));
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = if self.stopped {
+                    false
+                } else if let Some(handler) = self.confirm_handler.as_mut() {
+                    handler(r)
+                } else {
+                    self.cfg.confirm == ConfirmPolicy::Approve
+                };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -337,7 +448,10 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(t) => {
+                self.emit(SessionEvent::TaskUpdated(t.clone()));
+            }
+            BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -368,6 +482,9 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Line::Draw(draw) = &line {
+            return self.run_draw(c, draw);
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -452,9 +569,9 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; non-dry-run
+    /// delegates to the client's input backend launcher.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -464,7 +581,238 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let via = self.b.input.open(name, self.cfg.mode == Mode::Drive)?;
+        Ok(json!({ "via": via }))
+    }
+
+    fn mapping_for(&self, c: &WireCommand) -> Option<Mapping> {
+        c.frame_seq
+            .or(c.seq)
+            .and_then(|seq| self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m))
+            .or_else(|| self.frames.back().map(|(_, m)| *m))
+    }
+
+    fn overlaps_secure(&self, rect: [i64; 4]) -> bool {
+        if rect[2] <= 0 || rect[3] <= 0 {
+            return false;
+        }
+        self.last_secure_rects.iter().any(|sr| {
+            rect[0] < sr[0] + sr[2] && rect[0] + rect[2] > sr[0] && rect[1] < sr[1] + sr[3] && rect[1] + rect[3] > sr[1]
+        })
+    }
+
+    fn point_in_secure(&self, x: i64, y: i64) -> bool {
+        self.last_secure_rects
+            .iter()
+            .any(|sr| x >= sr[0] && x < sr[0] + sr[2] && y >= sr[1] && y < sr[1] + sr[3])
+    }
+
+    fn map_ink_draw(&self, ink: &InkDraw) -> Option<Value> {
+        let map = self.frames.back().map(|(_, m)| *m)?;
+        let sx = map.region[2] / map.frame[0].max(1) as f64;
+        let sy = map.region[3] / map.frame[1].max(1) as f64;
+        let p = &ink.params;
+        let mx = |v: f64| map.region[0] + v * sx;
+        let my = |v: f64| map.region[1] + v * sy;
+        let mut obj = serde_json::Map::new();
+        let verb = if ink.shape == "rect" { "box" } else { ink.shape.as_str() };
+        obj.insert("verb".into(), json!(verb));
+        if let Some(c) = &ink.color {
+            obj.insert("color".into(), json!(c));
+        }
+        if let Some(ttl) = ink.ttl_ms {
+            obj.insert("ttl_ms".into(), json!(ttl));
+        }
+        match ink.shape.as_str() {
+            "circle" => {
+                let x = p.get("x").and_then(|v| v.as_f64())?;
+                let y = p.get("y").and_then(|v| v.as_f64())?;
+                let r = p.get("r").and_then(|v| v.as_f64()).unwrap_or(20.0);
+                obj.insert("x".into(), json!(mx(x)));
+                obj.insert("y".into(), json!(my(y)));
+                obj.insert("r".into(), json!(r * (sx + sy) * 0.5));
+            }
+            "rect" => {
+                let x = p.get("x").and_then(|v| v.as_f64())?;
+                let y = p.get("y").and_then(|v| v.as_f64())?;
+                let w = p.get("w").and_then(|v| v.as_f64())?;
+                let h = p.get("h").and_then(|v| v.as_f64())?;
+                obj.insert("x".into(), json!(mx(x)));
+                obj.insert("y".into(), json!(my(y)));
+                obj.insert("w".into(), json!(w * sx));
+                obj.insert("h".into(), json!(h * sy));
+            }
+            "arrow" | "line" => {
+                let x1 = p.get("x1").and_then(|v| v.as_f64())?;
+                let y1 = p.get("y1").and_then(|v| v.as_f64())?;
+                let x2 = p.get("x2").and_then(|v| v.as_f64())?;
+                let y2 = p.get("y2").and_then(|v| v.as_f64())?;
+                obj.insert("x1".into(), json!(mx(x1)));
+                obj.insert("y1".into(), json!(my(y1)));
+                obj.insert("x2".into(), json!(mx(x2)));
+                obj.insert("y2".into(), json!(my(y2)));
+            }
+            "text" => {
+                let x = p.get("x").and_then(|v| v.as_f64())?;
+                let y = p.get("y").and_then(|v| v.as_f64())?;
+                let text = p.get("text").and_then(|v| v.as_str())?;
+                obj.insert("x".into(), json!(mx(x)));
+                obj.insert("y".into(), json!(my(y)));
+                obj.insert("text".into(), json!(text));
+            }
+            _ => return None,
+        }
+        Some(Value::Object(obj))
+    }
+
+    fn run_draw(&mut self, c: &WireCommand, d: &DrawCommand) -> Result<Value, String> {
+        if d.verb == "clear" {
+            self.active_drawings = false;
+            self.emit(SessionEvent::OverlayClear { by: "brain".into() });
+            return Ok(json!({ "via": "overlay" }));
+        }
+        if d.verb == "erase" && d.id.is_some() && d.nums.is_empty() {
+            self.emit(SessionEvent::OverlayDraw(json!({
+                "verb": "erase",
+                "id": d.id,
+            })));
+            return Ok(json!({ "via": "overlay" }));
+        }
+        let mut out = serde_json::Map::new();
+        out.insert("verb".into(), json!(d.verb));
+        if let Some(id) = &d.id {
+            out.insert("id".into(), json!(id));
+        }
+        if let Some(color) = &d.color {
+            out.insert("color".into(), json!(color));
+        }
+        if let Some(width) = d.width {
+            out.insert("width".into(), json!(width));
+        }
+        if let Some(text) = &d.text {
+            out.insert("text".into(), json!(text));
+        }
+        if let Some(k) = d.step_n {
+            out.insert("step".into(), json!(k));
+        }
+        if d.keep {
+            out.insert("keep".into(), json!(true));
+        }
+        if d.straight {
+            out.insert("straight".into(), json!(true));
+        }
+
+        let map = self.mapping_for(c);
+        if let Some(n) = d.element_n {
+            let table_name = c.element.as_ref().map(|r| r.table.as_str());
+            let table = match table_name {
+                Some(t) => self.tables.iter().find(|(name, _)| name == t).map(|(_, els)| els),
+                None => self.tables.back().map(|(_, els)| els),
+            }
+            .ok_or("stale_target")?;
+            let el = table.iter().find(|e| e.n == Some(n)).ok_or("stale_target")?;
+            if self.overlaps_secure([el.x, el.y, el.w, el.h]) {
+                return Err("draw_secure_field: never drawn over a password field".into());
+            }
+            let m = map.ok_or("no_frame_mapping")?;
+            let sx = m.region[2] / m.frame[0].max(1) as f64;
+            let sy = m.region[3] / m.frame[1].max(1) as f64;
+            let gx = m.region[0] + el.x as f64 * sx;
+            let gy = m.region[1] + el.y as f64 * sy;
+            let gw = el.w as f64 * sx;
+            let gh = el.h as f64 * sy;
+            if d.verb == "circle" {
+                out.insert("x".into(), json!(gx + gw * 0.5));
+                out.insert("y".into(), json!(gy + gh * 0.5));
+                out.insert("r".into(), json!((gw.max(gh) * 0.5).max(14.0)));
+            } else if d.verb == "arrow" {
+                out.insert("x1".into(), json!((gx - 48.0).max(m.region[0] + 12.0)));
+                out.insert("y1".into(), json!((gy - 36.0).max(m.region[1] + 12.0)));
+                out.insert("x2".into(), json!(gx + gw * 0.5));
+                out.insert("y2".into(), json!(gy + gh * 0.5));
+            } else {
+                out.insert("x".into(), json!(gx));
+                out.insert("y".into(), json!(gy));
+                out.insert("w".into(), json!(gw));
+                out.insert("h".into(), json!(gh));
+            }
+        } else if !d.nums.is_empty() {
+            let m = map.ok_or("no_frame_mapping")?;
+            let sx = m.region[2] / m.frame[0].max(1) as f64;
+            let sy = m.region[3] / m.frame[1].max(1) as f64;
+            let mx = |px: i64| m.region[0] + px as f64 * sx;
+            let my = |py: i64| m.region[1] + py as f64 * sy;
+            match d.verb.as_str() {
+                "box" | "highlight" | "ellipse" | "erase" if d.nums.len() >= 4 => {
+                    let [x, y, w, h] = [d.nums[0], d.nums[1], d.nums[2], d.nums[3]];
+                    if d.verb != "erase" && self.overlaps_secure([x, y, w, h]) {
+                        return Err("draw_secure_field: never drawn over a password field".into());
+                    }
+                    out.insert("x".into(), json!(mx(x)));
+                    out.insert("y".into(), json!(my(y)));
+                    out.insert("w".into(), json!(w as f64 * sx));
+                    out.insert("h".into(), json!(h as f64 * sy));
+                }
+                "circle" if d.nums.len() >= 3 => {
+                    let [x, y, r] = [d.nums[0], d.nums[1], d.nums[2]];
+                    if self.overlaps_secure([x - r, y - r, r * 2, r * 2]) {
+                        return Err("draw_secure_field: never drawn over a password field".into());
+                    }
+                    out.insert("x".into(), json!(mx(x)));
+                    out.insert("y".into(), json!(my(y)));
+                    out.insert("r".into(), json!(r as f64 * (sx + sy) * 0.5));
+                }
+                "line" | "arrow" if d.nums.len() >= 4 => {
+                    let [x1, y1, x2, y2] = [d.nums[0], d.nums[1], d.nums[2], d.nums[3]];
+                    if self.point_in_secure(x1, y1) || self.point_in_secure(x2, y2) {
+                        return Err("draw_secure_field: never drawn over a password field".into());
+                    }
+                    out.insert("x1".into(), json!(mx(x1)));
+                    out.insert("y1".into(), json!(my(y1)));
+                    out.insert("x2".into(), json!(mx(x2)));
+                    out.insert("y2".into(), json!(my(y2)));
+                }
+                "stroke" if d.nums.len() >= 4 => {
+                    let pts: Vec<[f64; 2]> = d.nums.chunks_exact(2).map(|p| [mx(p[0]), my(p[1])]).collect();
+                    if d.nums.chunks_exact(2).any(|p| self.point_in_secure(p[0], p[1])) {
+                        return Err("draw_secure_field: never drawn over a password field".into());
+                    }
+                    out.insert("points".into(), json!(pts));
+                }
+                "pen" | "marker" if d.nums.len() >= 4 => {
+                    let mut cx = d.nums[0];
+                    let mut cy = d.nums[1];
+                    if self.point_in_secure(cx, cy) {
+                        return Err("draw_secure_field: never drawn over a password field".into());
+                    }
+                    let mut pts = vec![[mx(cx), my(cy)]];
+                    for mv in d.nums[2..].chunks_exact(2) {
+                        cx += mv[0];
+                        cy += mv[1];
+                        if self.point_in_secure(cx, cy) {
+                            return Err("draw_secure_field: never drawn over a password field".into());
+                        }
+                        pts.push([mx(cx), my(cy)]);
+                    }
+                    out.insert("points".into(), json!(pts));
+                }
+                _ if d.nums.len() >= 2 => {
+                    let [x, y] = [d.nums[0], d.nums[1]];
+                    if self.point_in_secure(x, y) {
+                        return Err("draw_secure_field: never drawn over a password field".into());
+                    }
+                    out.insert("x".into(), json!(mx(x)));
+                    out.insert("y".into(), json!(my(y)));
+                }
+                _ => return Err("bad_command: missing draw coordinates".into()),
+            }
+        } else if d.verb != "answer" {
+            return Err("bad_command: missing draw coordinates or element".into());
+        }
+
+        self.active_drawings = true;
+        self.emit(SessionEvent::OverlayDraw(Value::Object(out)));
+        Ok(json!({ "via": "overlay" }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -532,6 +880,9 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        if matches!(e.kind, UserEventKind::KeyDown { escape: true }) && e.tag != EVENT_TAG && self.active_drawings {
+            let _ = self.send_draw_cleared();
+        }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.in_flight.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
@@ -540,6 +891,9 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                self.emit(SessionEvent::Stopped {
+                    reason: "Esc pressed twice".into(),
+                });
                 NackScope::Escape
             }
         };
@@ -575,5 +929,17 @@ impl<T: Transport> Client<T> {
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
+    }
+}
+
+fn collect_secure_rects(nodes: &[AxNode], out: &mut Vec<[i64; 4]>) {
+    for n in nodes {
+        if n.secure {
+            if n.rect[2] > 0 && n.rect[3] > 0 {
+                out.push(n.rect);
+            }
+            continue;
+        }
+        collect_secure_rects(&n.children, out);
     }
 }

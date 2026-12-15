@@ -45,9 +45,9 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 }
 
 struct D3d {
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
     winrt: IDirect3DDevice,
+    context: ID3D11DeviceContext,
+    device: ID3D11Device,
 }
 
 impl D3d {
@@ -113,8 +113,8 @@ impl D3d {
 /// One open capture: an item (monitor or window), its frame pool and session,
 /// and the last frame (Windows only sends a frame when something changed).
 struct Stream {
-    pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
+    pool: Direct3D11CaptureFramePool,
     size: SizeInt32,
     last: Option<Bgra>,
 }
@@ -158,6 +158,9 @@ impl Stream {
                 // SAFETY: the surface wraps a D3D11 texture on our device.
                 let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
                 let img = d3d.read(&texture, content);
+                drop(texture);
+                drop(access);
+                drop(surface);
                 let _ = f.Close();
                 if content.Width != self.size.Width || content.Height != self.size.Height {
                     // The window or monitor changed size: new buffers for the next frames.
@@ -223,13 +226,20 @@ fn monitors() -> Vec<Monitor> {
 }
 
 pub struct WinCapture {
-    d3d: D3d,
-    jpeg: Jpeg,
-    monitors: Vec<Monitor>,
     /// Open streams: monitors keyed by -(display id), windows by HWND.
+    /// Dropped first so capture sessions/pools close before D3d tears down.
     streams: HashMap<isize, Stream>,
+    jpeg: Jpeg,
+    d3d: D3d,
+    monitors: Vec<Monitor>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+}
+
+impl Drop for WinCapture {
+    fn drop(&mut self) {
+        self.streams.clear();
+    }
 }
 
 impl WinCapture {

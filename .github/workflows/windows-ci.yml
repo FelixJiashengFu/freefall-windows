@@ -1,0 +1,46 @@
+name: Windows Desktop & Client CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: win-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  CARGO_TERM_COLOR: never
+  QT_QPA_PLATFORM: offscreen
+
+jobs:
+  windows-full:
+    name: windows-python-desktop-and-rust
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Python Brain + Desktop dependencies
+        run: |
+          python -m pip install --disable-pip-version-check -e ".[dev,voice,desktop]"
+      - name: Run Python & Desktop tests (including protocol spec & DPAPI)
+        run: |
+          python -m pytest -p no:cacheprovider
+      - name: Run Rust workspace tests (locked)
+        shell: pwsh
+        run: |
+          $env:FREEFALL_PYTHON = (python -c "import sys; print(sys.executable)")
+          cargo test --manifest-path clients/Cargo.toml --locked --workspace
+      - name: Build Windows native client release binary (locked)
+        run: |
+          cargo build --manifest-path clients/Cargo.toml --locked --release -p freefall-windows
