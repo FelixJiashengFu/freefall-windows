@@ -266,3 +266,46 @@ def test_headless_pyside6_overlay_confirm_and_controller_smoke(tmp_path, monkeyp
     assert done["ok"] is True, "DesktopController did not complete fake:demo task"
     assert not ctrl.brain.is_running()
     assert not ctrl.client.is_running()
+
+
+def test_client_bridge_send_and_stop_are_safe_on_closed_pipe():
+    import io
+
+    pytest.importorskip("PySide6")
+    from freefall.desktop.client_bridge import ClientBridge
+
+    class _FakeProc:
+        def __init__(self):
+            self.stdin = io.StringIO()
+            self.waited = False
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            self.waited = True
+            return 0
+
+    bridge = ClientBridge()
+    old_proc = _FakeProc()
+    new_proc = _FakeProc()
+
+    # 1. Closed stdin returns False instead of raising ValueError.
+    bridge._proc = old_proc
+    old_proc.stdin.close()
+    assert bridge._send({"cmd": "start"}) is False
+
+    # 2. Stale expected_proc returns False without writing to the replacement process.
+    bridge._proc = new_proc
+    assert bridge._send({"cmd": "start"}, expected_proc=old_proc) is False
+    assert new_proc.stdin.getvalue() == ""
+
+    # 3. stop_session writes stop, closes stdin cleanly, and clears _proc; repeat calls are safe.
+    assert bridge._send({"cmd": "send_text", "text": "hi"}, expected_proc=new_proc) is True
+    bridge.stop_session()
+    assert bridge._proc is None
+    assert bridge._stopping is True
+    assert new_proc.waited is True
+    assert new_proc.stdin.closed is True
+    assert bridge._send({"cmd": "send_text", "text": "after"}) is False
+    bridge.stop_session()

@@ -154,16 +154,18 @@ class ClientBridge(QtCore.QObject):
         self._reader.start()
         return True
 
-    def _send(self, payload: dict[str, Any]) -> bool:
+    def _send(self, payload: dict[str, Any], *, expected_proc: subprocess.Popen[str] | None = None) -> bool:
         with self._write_lock:
             proc = self._proc
-            if proc is None or proc.poll() is not None or proc.stdin is None:
+            if self._stopping or (expected_proc is not None and proc is not expected_proc):
+                return False
+            if proc is None or proc.poll() is not None or proc.stdin is None or proc.stdin.closed:
                 return False
             try:
                 proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
                 proc.stdin.flush()
                 return True
-            except OSError:
+            except (OSError, ValueError):
                 return False
 
     def send_text(self, text: str) -> bool:
@@ -180,16 +182,23 @@ class ClientBridge(QtCore.QObject):
         return self._send({"cmd": "clear_drawings"})
 
     def stop_session(self) -> None:
-        self._stopping = True
-        proc = self._proc
-        if proc is None:
-            return
-        self._send({"cmd": "stop"})
-        try:
-            if proc.stdin:
-                proc.stdin.close()
-        except OSError:
-            pass
+        with self._write_lock:
+            self._stopping = True
+            proc = self._proc
+            self._proc = None
+            if proc is None:
+                return
+            if proc.poll() is None and proc.stdin is not None and not proc.stdin.closed:
+                try:
+                    proc.stdin.write(json.dumps({"cmd": "stop"}, ensure_ascii=False) + "\n")
+                    proc.stdin.flush()
+                except (OSError, ValueError):
+                    pass
+            try:
+                if proc.stdin and not proc.stdin.closed:
+                    proc.stdin.close()
+            except (OSError, ValueError):
+                pass
         try:
             proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
@@ -202,7 +211,6 @@ class ClientBridge(QtCore.QObject):
                     proc.wait(timeout=1.0)
                 except Exception:
                     pass
-        self._proc = None
 
     def _read_loop(self, proc: subprocess.Popen[str], start_cmd: dict[str, Any]) -> None:
         assert proc.stdout is not None
@@ -219,10 +227,12 @@ class ClientBridge(QtCore.QObject):
                     continue
                 kind = ev.get("event")
                 if kind == "ready":
+                    if self._stopping or self._proc is not proc:
+                        continue
                     self.ready.emit()
                     if not sent_start:
                         sent_start = True
-                        self._send(start_cmd)
+                        self._send(start_cmd, expected_proc=proc)
                 elif kind == "session_created":
                     self.session_created.emit(ev)
                 elif kind == "disclosure":
@@ -249,6 +259,6 @@ class ClientBridge(QtCore.QObject):
                     self.error.emit(str(ev.get("message") or "unknown error"))
         finally:
             proc.wait()
-            if not self._stopping:
+            if not self._stopping and self._proc is proc:
                 reason = "client exited"
                 self.stopped.emit(reason)
