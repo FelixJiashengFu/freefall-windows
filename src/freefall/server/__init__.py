@@ -159,10 +159,13 @@ class _ProbeFilter(logging.Filter):
     other handshake failure keeps its traceback."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if record.getMessage() != "opening handshake failed" or not record.exc_info:
+        if (
+            record.getMessage() not in ("opening handshake failed", "! no valid HTTP request", "! invalid upgrade")
+            or not record.exc_info
+        ):
             return True
         exc = record.exc_info[1]
-        probe = isinstance(exc, InvalidUpgrade) or (
+        probe = isinstance(exc, (InvalidUpgrade, EOFError)) or (
             isinstance(exc, InvalidMessage) and isinstance(exc.__cause__, EOFError)
         )
         return not probe

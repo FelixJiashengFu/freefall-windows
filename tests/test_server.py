@@ -8,7 +8,7 @@ from io import BytesIO
 
 import pytest
 from PIL import Image
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client import Client
 
 from ws_test_server import socket_dir, ws_connection
 
@@ -337,20 +337,20 @@ def test_sdk_tools():
     async def run():
         async with (
             client() as (ws, s),
-            create_connected_server_and_client_session(build(s)) as c,
+            Client(build(s)) as c,
         ):
             tools = (await c.list_tools()).tools
-            assert len(tools) == 9 and all(t.description and t.inputSchema for t in tools)
-            assert (await c.call_tool("freefall_observe", {})).content[1].mimeType == "image/jpeg"
-            assert (await c.call_tool("freefall_set_mode", {"mode": "drive"})).isError
+            assert len(tools) == 9 and all(t.description and t.input_schema for t in tools)
+            assert (await c.call_tool("freefall_observe", {})).content[1].mime_type == "image/jpeg"
+            assert (await c.call_tool("freefall_set_mode", {"mode": "drive"})).is_error
             q = dict(name="ok", kind="predicate", instructions="Ready?")
             assert "probability" in (await c.call_tool("freefall_decide", {"questions": [q]})).content[0].text
             assert "denied" in (await c.call_tool("freefall_act", {"lines": ['type "sudo test"']})).content[0].text
-            assert (await c.call_tool("freefall_act", {"lines": ["click 500 500"]})).isError
+            assert (await c.call_tool("freefall_act", {"lines": ["click 500 500"]})).is_error
             result = await c.call_tool("freefall_run_task", {"text": "hello"})
             key = json.loads(result.content[0].text)["task_id"]
             await until(ws, "computer.commands")
-            assert not (await c.call_tool("freefall_stop", {})).isError
+            assert not (await c.call_tool("freefall_stop", {})).is_error
             assert "stopped" in (await c.call_tool("freefall_task_status", {"id": key})).content[0].text
             assert "hello" in (await c.call_tool("freefall_tasks", {})).content[0].text
 
@@ -390,9 +390,9 @@ def test_local_observe_uses_capture_settings(monkeypatch):
             heartbeat_s=5.0,
         )
         session = Session(cfg)
-        async with create_connected_server_and_client_session(build(session)) as client:
+        async with Client(build(session)) as client:
             result = await client.call_tool("freefall_observe", {})
-        assert not result.isError
+        assert not result.is_error
         with Image.open(BytesIO(b64decode(result.content[1].data))) as image:
             assert image.size == (64, 48)
         assert session.capture.fps == cfg.fps
@@ -511,10 +511,13 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
 
     class Keep(logging.Handler):
         def emit(self, record):
-            records.append(record)
+            if record.exc_info is not None:
+                records.append(record)
 
     handler = Keep()
     log = server.ws_logger()
+    prev_level = log.level
+    log.setLevel(logging.DEBUG)
     log.addHandler(handler)
 
     async def run():
@@ -550,7 +553,7 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
                 if records:
                     break
                 await asyncio.sleep(0.02)
-            assert [r.getMessage() for r in records] == ["opening handshake failed"]
+            assert [r.getMessage() for r in records] in (["opening handshake failed"], ["! no valid HTTP request"])
             assert records[0].exc_info is not None
         finally:
             task.cancel()
@@ -561,6 +564,7 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
             asyncio.run(run())
     finally:
         log.removeHandler(handler)
+        log.setLevel(prev_level)
 
 
 @pytest.mark.parametrize(
