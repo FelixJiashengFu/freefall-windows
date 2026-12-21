@@ -46,7 +46,13 @@ class OpenAICompatibleProvider:
     vendor = "openai-compatible"
 
     def __init__(
-        self, model: str, api_key: str | None, base_url: str, vendor: str | None = None, think_off: bool = False
+        self,
+        model: str,
+        api_key: str | None,
+        base_url: str,
+        vendor: str | None = None,
+        think_off: bool = False,
+        coordinate_space: str | None = None,
     ):
         if vendor:
             self.vendor = vendor
@@ -60,7 +66,7 @@ class OpenAICompatibleProvider:
         self.timing = StreamTiming()
         # One endpoint, many vendors' models: Gemini models (e.g. OpenRouter's
         # google/gemini-*) point on a 0-1000 grid, the rest in pixels.
-        self.coordinate_space = model_space(model)
+        self.coordinate_space = coordinate_space or model_space(model)
 
     def headers(self) -> dict[str, str]:
         h = {"content-type": "application/json"}
