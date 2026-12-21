@@ -95,6 +95,12 @@ class BrainConfig:
     background: bool = False
 
 
+# Turns in a row whose every line was refused before a run stops as stuck
+# (upstream #1226): refused lines never reach the client, so more turns only
+# repeat the refusal.
+REFUSED_TURNS_LIMIT = 3
+REFUSED_STUCK = "every line was refused"
+
 # Shortcuts the system handles, not the app in front, per platform. Key names
 # are the parsed ones: win and super are `cmd`, alt is `option`, ctrl is
 # `control`. control+space is left out on purpose: in an editor it is the
@@ -255,6 +261,7 @@ class Brain:
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
         self._repeat_blocked = 0
+        self._refused_streak = 0
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -922,7 +929,12 @@ class Brain:
         progress, not stuck."""
         acts = self._turn_actions
         if not acts:
+            if self._refused_turn and not self.cfg.guide:
+                self._refused_streak += 1
+                if self._refused_streak >= REFUSED_TURNS_LIMIT:
+                    return True
             return False  # a turn without actions (say, wait) neither repeats nor resets
+        self._refused_streak = 0
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
@@ -1194,10 +1206,13 @@ class Brain:
             await self._settle()
             if self._after_repeat(changes0):
                 result.status = "stuck"
-                result.error = (
-                    f"the same actions ran {self._repeat_streak} turns in a row without finishing: "
-                    + "; ".join(self._prev_actions)
-                )[:300]
+                if self._refused_streak >= REFUSED_TURNS_LIMIT:
+                    result.error = f"{REFUSED_STUCK} in {self._refused_streak} turns in a row, so nothing ran"
+                else:
+                    result.error = (
+                        f"the same actions ran {self._repeat_streak} turns in a row without finishing: "
+                        + "; ".join(self._prev_actions)
+                    )[:300]
                 break
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.

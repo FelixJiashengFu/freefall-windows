@@ -16,6 +16,13 @@ Please report privately to the maintainers (open a private security advisory on 
 - **No keys on disk.** Keys are read from environment variables at call time. Config files only name the variable. Logs record variable names, never values. Provider error messages are reduced to the error text.
 - **Pinned dependencies.** Exact versions in `pyproject.toml`.
 
+## Windows-specific guarantees
+
+- **Per-user DPAPI key storage.** The Windows desktop companion encrypts saved API keys with Windows DPAPI (`CryptProtectData`, `CRYPTPROTECT_UI_FORBIDDEN`) in `%LOCALAPPDATA%\Freefall\keys.dpapi` and preserves unreadable files as `.corrupt` rather than silently overwriting them. Plaintext keys are injected only into the local loopback `freefall serve` child process environment.
+- **Explicit Drive consent & UIPI disclosure.** Drive mode (`SendInput`) requires explicit consent before real mouse/keyboard injection. Before the first frame, the native client discloses the sharing scope (Full Screen or Private target app) and notes that elevated (Administrator) windows block low-level `Esc×2` hooks due to Windows UIPI.
+- **Safe app launcher & shell obfuscation checks.** `open "Name"` refuses URL schemes, UNC paths, drive-relative paths, parent traversal, trailing dots/spaces, shell metacharacters, and arbitrary script/control-panel extensions. The Windows deny gate normalizes `%COMSPEC%`, `$env:ComSpec`, caret/backtick escapes, inline quotes, cmd split variables, PowerShell string concatenation, and `-EncodedCommand` prefixes/aliases.
+- **Bounded bridge & log hygiene.** The `--stdio` bridge caps base64 audio payloads at 32 MiB, and the desktop brain supervisor redacts secrets and rotates `brain.log` at 5 MiB.
+
 ## What you should know
 
 - Screenshots of your screen are sent to the model provider you choose, and to the decision provider for risk and verification checks. Use a local server (`ollama:`, `lmstudio:`) if that is not acceptable.

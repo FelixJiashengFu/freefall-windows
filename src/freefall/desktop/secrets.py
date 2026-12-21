@@ -10,10 +10,15 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wintypes
+import hashlib
 import json
+import logging
 import os
 import sys
+import tempfile
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 VENDOR_ENV: dict[str, str] = {
     "openrouter": "OPENROUTER_API_KEY",
@@ -136,8 +141,10 @@ class KeyStore:
 
     def __init__(self, path: Path | None = None):
         self.path = path or default_keystore_path()
+        self.last_error: str | None = None
 
     def load_all(self) -> dict[str, str]:
+        self.last_error = None
         if not self.path.is_file():
             return {}
         raw = self.path.read_bytes()
@@ -148,22 +155,62 @@ class KeyStore:
             data = json.loads(decrypted.decode("utf-8"))
             if isinstance(data, dict):
                 return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v.strip()}
-        except Exception:
+            self.last_error = "invalid keystore format"
+            log.warning("KeyStore file %s did not decode to a dict", self.path.name)
             return {}
-        return {}
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: unable to decrypt keystore"
+            log.warning("KeyStore failed to read %s (%s)", self.path.name, type(exc).__name__)
+            return {}
+
+    def _backup_corrupt_if_needed(self) -> None:
+        if not self.last_error or not self.path.is_file():
+            return
+        backup = self.path.with_name(self.path.name + ".corrupt")
+        try:
+            if not backup.exists():
+                self.path.replace(backup)
+                log.warning("Backed up unreadable keystore to %s", backup.name)
+        except OSError as exc:
+            log.warning("Could not back up unreadable keystore: %s", exc)
 
     def save_all(self, keys: dict[str, str]) -> None:
         cleaned = {k: v.strip() for k, v in keys.items() if k in VENDOR_ENV and v and v.strip()}
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._backup_corrupt_if_needed()
         if not cleaned:
             if self.path.exists():
                 self.path.unlink()
+            self.last_error = None
             return
         payload = json.dumps(cleaned, ensure_ascii=False).encode("utf-8")
         encrypted = dpapi_protect(payload)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_bytes(encrypted)
-        tmp.replace(self.path)
+        fd, tmp_name = tempfile.mkstemp(dir=self.path.parent, prefix=".keys.", suffix=".tmp")
+        tmp = Path(tmp_name)
+        try:
+            if sys.platform != "win32":
+                os.chmod(tmp, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(encrypted)
+            os.replace(tmp, self.path)
+            self.last_error = None
+        except BaseException:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as cleanup_exc:
+                log.debug("Failed removing temp keystore file: %s", cleanup_exc)
+            raise
+
+    def fingerprint(self) -> str:
+        """Return a non-secret digest of stored keys for change detection."""
+        items = sorted(self.load_all().items())
+        h = hashlib.sha256()
+        for vendor, value in items:
+            h.update(vendor.encode("utf-8"))
+            h.update(b"\0")
+            h.update(value.encode("utf-8"))
+            h.update(b"\0")
+        return h.hexdigest()
 
     def get(self, vendor: str) -> str | None:
         return self.load_all().get(vendor)

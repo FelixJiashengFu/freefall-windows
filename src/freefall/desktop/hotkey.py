@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wintypes
+import logging
 import sys
 
 from PySide6 import QtCore
+
+log = logging.getLogger(__name__)
 
 MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
@@ -72,8 +75,8 @@ class GlobalHotkeyFilter(QtCore.QAbstractNativeEventFilter):
                 self._registered = True
                 self._active_vks = watch_vks
                 return True
-        except Exception:
-            pass
+        except (OSError, ValueError, RuntimeError) as exc:
+            log.debug("RegisterHotKey failed for %s: %s", spec, exc)
         return False
 
     def unregister(self) -> None:
@@ -83,8 +86,8 @@ class GlobalHotkeyFilter(QtCore.QAbstractNativeEventFilter):
             hwnd = int(self._widget.winId()) if self._widget is not None else 0
             try:
                 ctypes.windll.user32.UnregisterHotKey(hwnd, self.HOTKEY_ID)
-            except Exception:
-                pass
+            except (OSError, ValueError, RuntimeError) as exc:
+                log.debug("UnregisterHotKey failed: %s", exc)
         self._registered = False
 
     def nativeEventFilter(self, event_type, message):  # noqa: N802 (Qt override)
