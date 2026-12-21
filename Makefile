@@ -151,7 +151,7 @@ CARGO = PATH="$(TOOLCHAIN_BIN):$$PATH" cargo
 # sits one point under it. Raise it when coverage goes up, never lower it.
 # Linux and Windows skip the macOS-only modules, so they report coverage
 # without a floor.
-COV_FLOOR := 80.11
+COV_FLOOR := 82.00
 ifeq ($(shell uname -s),Darwin)
 COV_FAIL_UNDER := $(COV_FLOOR)
 else

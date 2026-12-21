@@ -10,6 +10,34 @@ pub enum LaunchTarget {
 }
 
 const METACHARS: &[char] = &['&', '|', ';', '>', '<', '^', '%', '$', '`', '\r', '\n'];
+const BLOCKED_SCRIPT_EXTS: &[&str] = &[
+    ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".scr", ".pif",
+    ".cpl", ".msc", ".reg", ".msi", ".msp", ".com",
+];
+
+fn join_home_path(home: &Path, sub: &str) -> PathBuf {
+    let base = home.to_string_lossy();
+    let is_win = base.contains('\\') || (base.len() >= 2 && base.as_bytes()[1] == b':');
+    if !is_win {
+        return home.join(sub);
+    }
+    let sep = '\\';
+    let mut joined = base.trim_end_matches(['\\', '/']).to_string();
+    let rel = sub.trim_start_matches(['\\', '/']).replace('/', "\\");
+    if !rel.is_empty() {
+        joined.push(sep);
+        joined.push_str(&rel);
+    }
+    PathBuf::from(joined)
+}
+
+fn is_drive_relative(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || !matches!(bytes[2], b'\\' | b'/'))
+}
 
 fn friendly_exe(name_lower: &str) -> Option<&'static str> {
     match name_lower {
@@ -43,7 +71,7 @@ fn known_folder(name_lower: &str, home: Option<&Path>) -> Option<PathBuf> {
         "videos" | "视频" => "Videos",
         _ => return None,
     };
-    Some(h.join(sub))
+    Some(join_home_path(h, sub))
 }
 
 fn reject_unsafe(raw: &str) -> Result<(), String> {
@@ -61,6 +89,8 @@ fn reject_unsafe(raw: &str) -> Result<(), String> {
         || lower.starts_with("vbscript:")
         || lower.starts_with("shell:")
         || lower.starts_with("\\\\")
+        || lower.starts_with("//")
+        || is_drive_relative(s)
     {
         return Err("open refuses URLs, UNC paths, and protocol schemes".into());
     }
@@ -91,7 +121,10 @@ pub fn resolve(raw: &str, home: Option<&Path>, is_dir: impl Fn(&Path) -> bool) -
         let Some(h) = home else {
             return Err("open_not_found".into());
         };
-        let p = h.join(rest);
+        if rest.split(['/', '\\']).any(|seg| seg == "..") {
+            return Err("open refuses parent traversal".into());
+        }
+        let p = join_home_path(h, rest);
         if is_dir(&p) {
             return Ok(LaunchTarget::Folder {
                 path: p.to_string_lossy().into_owned(),
@@ -117,6 +150,13 @@ pub fn resolve(raw: &str, home: Option<&Path>, is_dir: impl Fn(&Path) -> bool) -
 
     // Bare executable name (`notepad.exe`, `myapp.exe`) or plain app token (`notepad`).
     if !trimmed.contains('\\') && !trimmed.contains('/') && !trimmed.contains(':') {
+        let clean = trimmed.trim_end_matches([' ', '.']);
+        if clean.is_empty() || clean != trimmed {
+            return Err("open refuses trailing dots or spaces".into());
+        }
+        if BLOCKED_SCRIPT_EXTS.iter().any(|ext| lower.ends_with(ext)) {
+            return Err("open refuses script or control-panel extensions".into());
+        }
         let exe = if lower.ends_with(".exe") {
             trimmed.to_string()
         } else {
@@ -162,6 +202,18 @@ mod tests {
                 path: r"C:\Users\runneradmin\Projects".into()
             }
         );
+        assert_eq!(
+            resolve("记事本", Some(&home), is_dir).unwrap(),
+            LaunchTarget::App {
+                executable: "notepad.exe".into()
+            }
+        );
+        assert_eq!(
+            resolve("下载", Some(&home), is_dir).unwrap(),
+            LaunchTarget::Folder {
+                path: r"C:\Users\runneradmin\Downloads".into()
+            }
+        );
     }
 
     #[test]
@@ -173,11 +225,27 @@ mod tests {
             "file:///C:/Windows",
             "ms-msdt:/id",
             r"\\server\share",
+            "//server/share",
+            "C:foo",
+            "C:",
+            "~/../Windows",
+            "script.ps1",
+            "run.bat",
+            "evil.cmd",
+            "payload.vbs",
+            "notepad.exe.",
             "notepad & calc",
             "cmd | whoami",
             "a\nb",
         ] {
             assert!(resolve(bad, Some(&home), |_| false).is_err(), "{bad:?}");
         }
+        // Explicitly allowlisted friendly app mapping to code.cmd remains allowed.
+        assert_eq!(
+            resolve("vscode", Some(&home), |_| false).unwrap(),
+            LaunchTarget::App {
+                executable: "code.cmd".into()
+            }
+        );
     }
 }

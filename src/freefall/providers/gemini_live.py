@@ -511,7 +511,7 @@ class GeminiLiveSession:
                     task.cancel()
                     try:
                         await task
-                    except BaseException:
+                    except (asyncio.CancelledError, Exception):
                         pass
                 if not done:
                     raise ProviderError("Gemini Live receive timed out")
@@ -724,7 +724,7 @@ class GeminiLiveProvider:
                 frame_task.cancel()
                 try:
                     await frame_task
-                except BaseException:
+                except (asyncio.CancelledError, Exception):
                     pass
             self._active_session = None
             await session.close()

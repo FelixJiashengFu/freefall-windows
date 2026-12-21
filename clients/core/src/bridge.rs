@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::backend::Backends;
 use crate::fakes;
-use crate::privacy::{CaptureScope, TargetBinding};
+use crate::privacy::CaptureScope;
 use crate::protocol::{ConfirmRequest, DEFAULT_BRAIN_URL, Mode};
 use crate::runner::{Args, FAKE_TARGET, RunHooks};
 use crate::session::{Client, ClientConfig, SessionEvent};
@@ -82,8 +82,15 @@ fn emit_json(v: &Value) {
     let _ = out.flush();
 }
 
+/// Upper bound on a single `--stdio` base64 audio payload (32 MiB encoded,
+/// ~8.5 minutes of 24 kHz mono PCM16).
+pub const MAX_AUDIO_B64_LEN: usize = 32 * 1024 * 1024;
+
 /// Pure-Rust RFC 4648 base64 decoder (ignores ASCII whitespace).
 pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    if input.len() > MAX_AUDIO_B64_LEN {
+        return Err("audio payload too large".into());
+    }
     let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if bytes.is_empty() {
         return Ok(Vec::new());
@@ -431,7 +438,6 @@ where
 
     let _ = client.release_input();
     emit_json(&json!({ "event": "stopped", "reason": exit_reason }));
-    let _ = TargetBinding { pid: 0, start_time: 0 };
     0
 }
 
@@ -447,6 +453,8 @@ mod tests {
         assert_eq!(decode_base64("Zm8=\n").unwrap(), b"fo");
         assert!(decode_base64("abc").is_err());
         assert!(decode_base64("a=== ").is_err());
+        let oversized = "A".repeat(MAX_AUDIO_B64_LEN + 4);
+        assert!(decode_base64(&oversized).is_err());
     }
 
     #[test]

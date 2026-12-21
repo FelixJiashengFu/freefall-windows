@@ -50,22 +50,149 @@ DENY_TEXT = re.compile(
 )
 # Match command positions (including shell wrappers and pipelines) instead
 # of blocking ordinary prose such as "please format the report".
-WINDOWS_DENY_TEXT = re.compile(
-    r"""(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?\s+(?:[/-]\w+\s+)*)\s*
-        @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
+_WIN_DASH = "[-/–—―]"
+_WIN_ENCODED = r"(?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)"
+_WIN_VALUED = (
+    r"(?:w\w*|ex\w*|ep|arg\w*|ve?|ver\w*|in(?:p\w*)?|if|o(?:ut\w*)?|of|conf\w*|psc\w*|"
+    r"settings\w*|custom\w*|ea|cp)"
+)
+_WIN_PS_WORD = r"""\b(?:powershell|pwsh)(?:\.exe)?["']?"""
+_WIN_CMD_WORD = r"""(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:comspec\}?)["']?"""
+_WIN_GAP = r"(?:[\s,;]+|(?=/))"
+_WIN_COMMAND_NAMES = (
+    r"(?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|"
+    r"remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|"
+    r"remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)"
+)
+_WIN_COMMAND = rf"""@?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
-               remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
-               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
-               (?:\.exe)?(?=[\s/;"']|$)
+            (?:invoke-expression|iex)(?:\.exe)?(?=[\s/;"'&(]|$)
+          | {_WIN_COMMAND_NAMES}(?:\.exe)?(?=[\s/;"'&]|,(?:\\\\|"|%|\.|[A-Za-z]:)|$)
+          | cipher(?:\.exe)?\s+/w\b
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
-          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
-        )""",
+        )"""
+WINDOWS_DENY_TEXT = re.compile(
+    rf"""(?:^|[;&|({{'\r\n"]|\bcall\s+|{_WIN_CMD_WORD}{_WIN_GAP}(?:[/-]\w+(?::[^\s;&|]+)?[\s,;]+)*)\s*
+        {_WIN_COMMAND}""",
     re.I | re.X,
 )
+
+
+def _win_last(shell: str) -> str:
+    return rf"(?![^\s;&|]*?{shell}\s)"
+
+
+def _win_valued(value: str, shell: str) -> str:
+    return rf"""{_WIN_VALUED}
+        (?:[\s:]+(?!{_WIN_DASH}|{_WIN_COMMAND}){_win_last(shell)}(?=\S){value}
+          |[\s:]+(?<=[\s:]:){_win_last(shell)}[^\s;&|]*
+          |[\s:]+:(?=\s))"""
+
+
+def _win_switches(value: str, shell: str, encoded: bool) -> str:
+    other = rf"(?!{_WIN_ENCODED}(?:[\s:]|$))\w+" if encoded else r"\w+"
+    return rf"""
+    (?:(?!{_WIN_DASH}{shell}\s){_WIN_DASH}
+        (?:{_win_valued(value, shell)}
+         |{other}(?::{_win_last(shell)}[^\s;&|]*)?)
+    \s+)*"""
+
+
+_WIN_PLAIN_VALUE = r"[^\s;&|]+"
+_WIN_QUOTED_VALUE = (
+    r"""(?:"(?:(?!\b(?:powershell|pwsh)\b)[^"\r\n])*"|'(?:(?!\b(?:powershell|pwsh)\b)[^'\r\n])*')"""
+    rf"(?:{_WIN_PLAIN_VALUE})?"
+)
+_WIN_PS_VALUE = rf"""(?!["']{_WIN_DASH})(?:{_WIN_QUOTED_VALUE}|{_WIN_PLAIN_VALUE})"""
+_WIN_PS_TAIL = rf"""(?:["']?{_WIN_DASH}{_WIN_ENCODED}[\s:]|\s*{_WIN_COMMAND})"""
+WINDOWS_DENY_LAUNCH = re.compile(
+    rf"""{_WIN_CMD_WORD}{_WIN_GAP}{_win_switches(_WIN_PLAIN_VALUE, _WIN_CMD_WORD, False)}\s*{_WIN_COMMAND}
+        |{_WIN_PS_WORD}\s+{_win_switches(_WIN_PLAIN_VALUE, _WIN_PS_WORD, True)}{_WIN_PS_TAIL}
+        |{_WIN_PS_WORD}\s+{_win_switches(_WIN_PS_VALUE, _WIN_PS_WORD, True)}{_WIN_PS_TAIL}""",
+    re.I | re.X,
+)
+_CMD_SET_VAR = re.compile(
+    rf"""\bset\s+(?:/[a-z]+\s+)?["']?([A-Za-z_]\w*)\s*=\s*({_WIN_COMMAND_NAMES})(?=\s|&&|\||&|"|'|$)""",
+    re.I | re.X,
+)
+_CMD_QUOTE_CARET = re.compile(r'(/[cCkK]\s*")\^')
+_WIN_SPLIT_VAR = re.compile(
+    r"(?<=[A-Za-z0-9_.-])%[A-Za-z0-9_.:~,-]+%|%[A-Za-z0-9_.:~,-]+%(?=[A-Za-z0-9_.-])|(?<=[A-Za-z0-9_.-])![A-Za-z0-9_]+!|![A-Za-z0-9_]+!(?=[A-Za-z0-9_.-])"
+)
+_PS_BUILT_CALL = re.compile(
+    r"""([.&]\s*\(\s*)(['"][^'"]*['"](?:\s*\+\s*['"][^'"]*['"])+)(\s*\))""",
+)
+_INVISIBLE_MARKS = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
+_CARET = re.compile(r"(?<![\"'/])\^")
+_WIN_COMMA_PATH = re.compile(rf"\b({_WIN_COMMAND_NAMES}),(?=(?:\\\\|\"|%|\.|[A-Za-z]:))", re.I)
+
+
+def _ps_built_name(m: re.Match[str]) -> str:
+    parts = re.findall(r"""['"]([^'"]*)['"]""", m.group(2))
+    return m.group(1) + "".join(parts) + m.group(3)
+
+
+def _expand_ps_strings(text: str) -> str:
+    # Expand call/dot string concatenation (`& ('Remove'+'-Item')`) and
+    # `iex ('iw'+'r ...')` for deny matching only.
+    out = _PS_BUILT_CALL.sub(_ps_built_name, text)
+
+    def _join_iex(m: re.Match[str]) -> str:
+        parts = re.findall(r"""['"]([^'"]*)['"]""", m.group(2))
+        return f"{m.group(1)} ({''.join(parts)})"
+
+    return re.sub(
+        r"""\b(iex|invoke-expression)\s*\(\s*(['"][^'"]*['"](?:\s*\+\s*['"][^'"]*['"])+)\s*\)""",
+        _join_iex,
+        out,
+        flags=re.I,
+    )
+
+
+def normalize_windows_for_deny(text: str, *, expand: bool = False) -> str:
+    """Undo cmd/PowerShell obfuscation for deny checking only."""
+    out = _INVISIBLE_MARKS.sub("", text)
+    out = re.sub(r"\^\r?\n", "", out)
+    out = re.sub(r"`\r?\n", " ", out)
+    if expand:
+        out = _expand_ps_strings(out)
+    # Strip quotes around or inside bare tokens: d"e"l, 'del', "%COMSPEC%"
+    out = re.sub(r"""(['"])([\w./%:-]*)\1""", r"\2", out)
+    out = _CMD_QUOTE_CARET.sub(r"\1", out)
+    out = re.sub(r"(?<![\"'/])\^(?=[A-Za-z0-9_.-])|`(?=[A-Za-z0-9_.-])", "", out)
+    out = _WIN_COMMA_PATH.sub(r"\1 ", out)
+    if expand:
+        out = _WIN_SPLIT_VAR.sub("", out)
+        # Drop simple `set x=del && %x%` / `!x!` indirection for checking.
+        m = _CMD_SET_VAR.search(out)
+        if m:
+            var_name, val = re.escape(m.group(1)), m.group(2)
+            out = re.sub(rf"(?:%{var_name}%|!{var_name}!)", val, out, flags=re.I)
+    return out
+
+
+_WIN_SHORT_NAMES = r"(?:rd|ri|rm|del)"
+_WIN_PROSE_PARENS = re.compile(rf"\(\s*{_WIN_SHORT_NAMES}\s*\)", re.I)
+
+
+def windows_deny(text: str) -> bool:
+    """Check raw, caret/backtick-normalized, and variable/string-expanded readings."""
+    # Preserve prose tags like "(RD)" or "(Del)" from matching as shell commands.
+    raw_clean = _INVISIBLE_MARKS.sub("", text)
+    normalized = normalize_windows_for_deny(text)
+    expanded = normalize_windows_for_deny(text, expand=True)
+    caret = _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", re.sub(r"[\^`]\r?\n", " ", normalized)))
+    for candidate in dict.fromkeys((text, raw_clean, normalized, expanded, caret)):
+        scrubbed = _WIN_PROSE_PARENS.sub(" ", candidate)
+        if WINDOWS_DENY_TEXT.search(scrubbed) or WINDOWS_DENY_LAUNCH.search(scrubbed):
+            return True
+    # Also catch `& ('Rem'+'ove'+'-Item')` and `. ('Stop'+'-Computer')`.
+    return bool(re.search(rf"(?:&|\.)\s*\(\s*{_WIN_COMMAND_NAMES}\s*\)", expanded, re.I))
+
+
 # Windows: Shift+Delete deletes files without the Recycle Bin. Like the macOS
 # list below, only deleting asks; locking, Run and closing an app do not.
 WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
@@ -74,8 +201,9 @@ WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
 def normalize_for_deny(text: str) -> str:
     """Undo shell obfuscation for the deny check only; the typed text is unchanged."""
     out = re.sub(r"\$\{IFS\}|\$IFS", " ", text)
-    # The shell drops a backslash before a letter or digit: s\udo runs sudo.
-    return re.sub(r"\\(?=[A-Za-z0-9])", "", out)
+    # The shell drops a backslash before a letter, digit, - . or /: s\udo
+    # runs sudo and rm \-rf / runs rm -rf /.
+    return re.sub(r"\\(?=[A-Za-z0-9./-])", "", out)
 
 
 # Move to Trash, Empty Trash, delete immediately: deleting files.
@@ -176,9 +304,7 @@ class SafetyGate:
             text = cmd.args["text"]
             # The Windows check reads the raw text: normalize_for_deny drops
             # backslashes, which are path separators on Windows.
-            if DENY_TEXT.search(normalize_for_deny(text)) or (
-                self.platform == "windows" and WINDOWS_DENY_TEXT.search(text)
-            ):
+            if DENY_TEXT.search(normalize_for_deny(text)) or (self.platform == "windows" and windows_deny(text)):
                 return Verdict("deny", "dangerous shell text")
             if "\n" in text or "\r" in text:
                 # Typing this presses Return mid-text in whatever app has focus.

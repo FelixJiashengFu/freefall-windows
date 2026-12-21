@@ -41,7 +41,7 @@ const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
-    move |e| format!("capture: {what}: {e}")
+    move |e| format!("capture: {}: {}", what, e)
 }
 
 struct D3d {

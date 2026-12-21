@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -13,7 +14,9 @@ from ..redact import redact
 from .secrets import KeyStore, app_data_dir
 from .settings import DesktopSettings
 
+log = logging.getLogger(__name__)
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+MAX_LOG_BYTES = 5 * 1024 * 1024
 
 
 class BrainManager(QtCore.QObject):
@@ -90,15 +93,20 @@ class BrainManager(QtCore.QObject):
             )
             self._reader.start()
 
-    def _watch_output(self, proc: subprocess.Popen[bytes], ws_url: str) -> None:
-        assert proc.stdout is not None
-        log_fh = None
+    def _open_log_file(self):
         try:
             self._log_path.parent.mkdir(parents=True, exist_ok=True)
-            log_fh = self._log_path.open("a", encoding="utf-8", errors="replace")
-        except OSError:
-            log_fh = None
+            if self._log_path.is_file() and self._log_path.stat().st_size >= MAX_LOG_BYTES:
+                backup = self._log_path.with_suffix(".log.1")
+                os.replace(self._log_path, backup)
+            return self._log_path.open("a", encoding="utf-8", errors="replace")
+        except OSError as exc:
+            log.debug("Could not open brain.log: %s", exc)
+            return None
 
+    def _watch_output(self, proc: subprocess.Popen[bytes], ws_url: str) -> None:
+        assert proc.stdout is not None
+        log_fh = self._open_log_file()
         last_err = ""
         try:
             for raw in proc.stdout:
@@ -111,15 +119,25 @@ class BrainManager(QtCore.QObject):
                 self.log_line.emit(line)
                 if "error:" in line.lower():
                     last_err = line
-                if not self._ready_emitted and "brain listening on ws://" in line:
-                    self._ready_emitted = True
+                with self._lock:
+                    emit_ready = not self._ready_emitted and "brain listening on ws://" in line
+                    if emit_ready:
+                        self._ready_emitted = True
+                if emit_ready:
                     self.ready.emit(ws_url)
         finally:
             if log_fh is not None:
                 log_fh.close()
+            try:
+                proc.stdout.close()
+            except (OSError, ValueError) as exc:
+                log.debug("Failed closing brain stdout: %s", exc)
         code = proc.wait()
-        if not self._stopping:
-            if not self._ready_emitted:
+        with self._lock:
+            stopping = self._stopping
+            ready_emitted = self._ready_emitted
+        if not stopping:
+            if not ready_emitted:
                 self.failed.emit(last_err or f"brain exited with code {code}")
             self.stopped.emit(code)
 
@@ -131,19 +149,20 @@ class BrainManager(QtCore.QObject):
         if proc is None:
             return
         try:
-            if proc.stdin:
+            if proc.stdin and not proc.stdin.closed:
                 proc.stdin.close()
-        except OSError:
-            pass
+        except (OSError, ValueError) as exc:
+            log.debug("Failed closing brain stdin: %s", exc)
         try:
             proc.wait(timeout=2.5)
         except subprocess.TimeoutExpired:
             try:
                 proc.terminate()
                 proc.wait(timeout=2.0)
-            except Exception:
+            except (OSError, subprocess.SubprocessError) as term_exc:
+                log.debug("Brain terminate failed, escalating to kill: %s", term_exc)
                 try:
                     proc.kill()
                     proc.wait(timeout=1.0)
-                except Exception:
-                    pass
+                except (OSError, subprocess.SubprocessError) as kill_exc:
+                    log.debug("Brain kill wait failed: %s", kill_exc)

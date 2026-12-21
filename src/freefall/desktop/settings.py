@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import json
 import locale
+import logging
+import os
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .secrets import app_data_dir
+
+log = logging.getLogger(__name__)
 
 VALID_HOTKEYS = ("Ctrl+Alt+Space", "Alt+Space", "F9", "Ctrl+Shift+Space")
 
@@ -18,15 +24,23 @@ PROVIDER_PRESETS: list[tuple[str, str]] = [
     ("openai:gpt-5.4", "OpenAI · GPT-5.4"),
     ("anthropic:claude-sonnet-4-6", "Anthropic · Claude Sonnet 4.6"),
     ("gemini:gemini-3.1-flash-lite", "Google Gemini · 3.1 Flash Lite"),
-    ("deepseek:deepseek-chat", "DeepSeek · Chat"),
+    ("deepseek:deepseek-flash", "DeepSeek · Flash (Vision)"),
     ("ollama:qwen2.5vl:7b", "Ollama Local · Qwen2.5-VL 7B"),
     ("lmstudio:local-model", "LM Studio Local"),
 ]
 
 
+def is_valid_http_url(url: str) -> bool:
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
 def default_language() -> str:
     loc = (locale.getlocale()[0] or "").lower()
-    return "zh" if "zh" in loc or "chinese" in loc else "zh"
+    return "zh" if "zh" in loc or "chinese" in loc else "en"
 
 
 def default_settings_path() -> Path:
@@ -62,20 +76,35 @@ def load_settings(path: Path | None = None) -> DesktopSettings:
         raw = json.loads(p.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             return defaults
-        for field_name in asdict(defaults):
-            if field_name in raw:
-                val = raw[field_name]
-                if field_name == "port":
-                    try:
-                        val = max(1024, min(65535, int(val)))
-                    except Exception:
-                        continue
-                elif field_name == "language" and val not in ("zh", "en"):
+        for field_name, default_val in asdict(defaults).items():
+            if field_name not in raw:
+                continue
+            val = raw[field_name]
+            if field_name == "port":
+                if isinstance(val, bool):
                     continue
-                elif field_name == "hotkey" and val not in VALID_HOTKEYS:
+                try:
+                    val = max(1024, min(65535, int(val)))
+                except (TypeError, ValueError):
                     continue
-                setattr(defaults, field_name, val)
-    except Exception:
+            elif isinstance(default_val, bool):
+                if not isinstance(val, bool):
+                    continue
+            elif isinstance(default_val, str):
+                if not isinstance(val, str):
+                    continue
+                val = val.strip()
+                if field_name == "language" and val not in ("zh", "en"):
+                    continue
+                if field_name == "hotkey" and val not in VALID_HOTKEYS:
+                    continue
+                if field_name in ("ollama_base_url", "lmstudio_base_url") and val and not is_valid_http_url(val):
+                    continue
+                if field_name in ("provider", "decider", "stt") and not val:
+                    continue
+            setattr(defaults, field_name, val)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        log.warning("Failed to load desktop settings from %s: %s", p.name, exc)
         return defaults
     return defaults
 
@@ -83,6 +112,16 @@ def load_settings(path: Path | None = None) -> DesktopSettings:
 def save_settings(settings: DesktopSettings, path: Path | None = None) -> None:
     p = path or default_settings_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(asdict(settings), ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(p)
+    data = json.dumps(asdict(settings), ensure_ascii=False, indent=2).encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(dir=p.parent, prefix=".settings.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as cleanup_exc:
+            log.debug("Failed removing temp settings file: %s", cleanup_exc)
+        raise
