@@ -240,9 +240,13 @@ def test_desktop_qt_modules_cross_platform(tmp_path, monkeypatch):
     fh.close()
     assert (tmp_path / "brain.log.1").is_file()
 
-    # Hotkey filter gracefully no-ops off Windows.
+    # Hotkey filter gracefully no-ops off Windows; on Windows invalid specs fail cleanly.
     hk = hotkey.GlobalHotkeyFilter(lambda: None, lambda: None)
-    assert hk.register("Ctrl+Alt+Space") is False
+    if sys.platform != "win32":
+        assert hk.register("Ctrl+Alt+Space") is False
+    else:
+        assert hk.register("Win+Z") is False
+        assert isinstance(hk.register("Ctrl+Alt+Space"), bool)
     hk.unregister()
 
     # MainWindow background mode switch emits exactly ONE request_mode_change with mode="background".
