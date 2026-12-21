@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import threading
+
+log = logging.getLogger(__name__)
 
 
 class PushToTalkRecorder:
@@ -33,21 +36,40 @@ class PushToTalkRecorder:
                 return
             self._chunks = []
 
-            def callback(indata, _frames, _time_info, _status) -> None:
-                with self._lock:
-                    if self._recording:
-                        self._chunks.append(bytes(indata))
+        def callback(indata, _frames, _time_info, _status) -> None:
+            with self._lock:
+                if self._recording:
+                    self._chunks.append(bytes(indata))
 
-            stream = sd.RawInputStream(
-                samplerate=self.SAMPLE_RATE,
-                channels=self.CHANNELS,
-                dtype="int16",
-                blocksize=960,
-                callback=callback,
-            )
-            stream.start()
+        stream = sd.RawInputStream(
+            samplerate=self.SAMPLE_RATE,
+            channels=self.CHANNELS,
+            dtype="int16",
+            blocksize=960,
+            callback=callback,
+        )
+        with self._lock:
+            if self._recording:
+                try:
+                    stream.close()
+                except Exception as exc:
+                    log.debug("Failed closing duplicate audio stream: %s", exc)
+                return
             self._stream = stream
             self._recording = True
+        try:
+            stream.start()
+        except BaseException:
+            with self._lock:
+                if self._stream is stream:
+                    self._stream = None
+                    self._recording = False
+                    self._chunks = []
+            try:
+                stream.close()
+            except Exception as exc:
+                log.debug("Failed closing audio stream after start error: %s", exc)
+            raise
 
     def stop(self) -> bytes:
         with self._lock:
@@ -60,6 +82,6 @@ class PushToTalkRecorder:
             try:
                 stream.stop()
                 stream.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("Failed closing audio stream: %s", exc)
         return data

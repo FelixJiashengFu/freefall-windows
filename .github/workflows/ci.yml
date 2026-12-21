@@ -74,7 +74,12 @@ jobs:
           python-version: "3.12"
       - name: Tests with coverage (floor on macOS)
         if: runner.os != 'Windows'
-        run: make ci-python
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          make venv
+          .venv/bin/python -m pip install --disable-pip-version-check -e ".[dev,desktop]"
+          make ci-python
       # The Makefile uses .venv/bin; Windows runs the same install and tests.
       # Tests that cannot pass on Windows yet are skipped one by one in tests/conftest.py.
       - name: Tests (Windows)

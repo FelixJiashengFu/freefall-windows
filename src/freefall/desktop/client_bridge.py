@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ from typing import Any
 
 from PySide6 import QtCore
 
+log = logging.getLogger(__name__)
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 
@@ -75,7 +77,8 @@ def list_visible_windows(binary: Path | None = None) -> list[dict[str, Any]]:
                 continue
             out.append(r)
         return out
-    except Exception:
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, ValueError) as exc:
+        log.debug("list_visible_windows failed: %s", exc)
         return []
 
 
@@ -172,6 +175,8 @@ class ClientBridge(QtCore.QObject):
         return self._send({"cmd": "send_text", "text": text})
 
     def send_audio_pcm(self, pcm_bytes: bytes) -> bool:
+        if not pcm_bytes:
+            return False
         b64 = base64.b64encode(pcm_bytes).decode("ascii")
         return self._send({"cmd": "send_audio", "pcm_b64": b64})
 
@@ -192,25 +197,30 @@ class ClientBridge(QtCore.QObject):
                 try:
                     proc.stdin.write(json.dumps({"cmd": "stop"}, ensure_ascii=False) + "\n")
                     proc.stdin.flush()
-                except (OSError, ValueError):
-                    pass
+                except (OSError, ValueError) as exc:
+                    log.debug("Failed writing stop command to client: %s", exc)
             try:
                 if proc.stdin and not proc.stdin.closed:
                     proc.stdin.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as exc:
+                log.debug("Failed closing client stdin: %s", exc)
         try:
             proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
             try:
                 proc.terminate()
                 proc.wait(timeout=1.5)
-            except Exception:
+            except (OSError, subprocess.SubprocessError) as term_exc:
+                log.debug("Client terminate failed, escalating to kill: %s", term_exc)
                 try:
                     proc.kill()
                     proc.wait(timeout=1.0)
-                except Exception:
-                    pass
+                except (OSError, subprocess.SubprocessError) as kill_exc:
+                    log.debug("Client kill wait failed: %s", kill_exc)
+
+    def _is_active_proc(self, proc: subprocess.Popen[str]) -> bool:
+        with self._write_lock:
+            return not self._stopping and self._proc is proc
 
     def _read_loop(self, proc: subprocess.Popen[str], start_cmd: dict[str, Any]) -> None:
         assert proc.stdout is not None
@@ -227,7 +237,7 @@ class ClientBridge(QtCore.QObject):
                     continue
                 kind = ev.get("event")
                 if kind == "ready":
-                    if self._stopping or self._proc is not proc:
+                    if not self._is_active_proc(proc):
                         continue
                     self.ready.emit()
                     if not sent_start:
@@ -258,7 +268,11 @@ class ClientBridge(QtCore.QObject):
                 elif kind == "error":
                     self.error.emit(str(ev.get("message") or "unknown error"))
         finally:
+            try:
+                proc.stdout.close()
+            except (OSError, ValueError) as exc:
+                log.debug("Failed closing client stdout: %s", exc)
             proc.wait()
-            if not self._stopping and self._proc is proc:
+            if self._is_active_proc(proc):
                 reason = "client exited"
                 self.stopped.emit(reason)

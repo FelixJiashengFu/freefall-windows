@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .i18n import tr
 from .secrets import VENDOR_ENV, KeyStore
-from .settings import VALID_HOTKEYS, DesktopSettings, PROVIDER_PRESETS
+from .settings import VALID_HOTKEYS, DesktopSettings, PROVIDER_PRESETS, is_valid_http_url
 
 APP_STYLESHEET = """
 QWidget {
@@ -246,11 +247,15 @@ class OnboardingDialog(QtWidgets.QDialog):
 class SettingsDialog(QtWidgets.QDialog):
     """Settings modal covering models, DPAPI API keys, hotkey, and `freefall doctor`."""
 
+    _doctor_finished = QtCore.Signal(str)
+
     def __init__(self, settings: DesktopSettings, keystore: KeyStore, parent=None):
         super().__init__(parent)
         self._settings = settings
         self._keystore = keystore
         self._lang = settings.language
+        self._doctor_running = False
+        self._doctor_finished.connect(self._on_doctor_done)
         self.setWindowTitle(tr(self._lang, "settings_title"))
         self.setMinimumSize(560, 460)
         self.setStyleSheet(APP_STYLESHEET)
@@ -340,11 +345,11 @@ class SettingsDialog(QtWidgets.QDialog):
         # Tab 4: Doctor
         t_doc = QtWidgets.QWidget()
         l_doc = QtWidgets.QVBoxLayout(t_doc)
-        doc_btn = QtWidgets.QPushButton(tr(self._lang, "run_doctor"))
+        self._doc_btn = QtWidgets.QPushButton(tr(self._lang, "run_doctor"))
         self._doc_out = QtWidgets.QTextEdit()
         self._doc_out.setReadOnly(True)
-        doc_btn.clicked.connect(self._run_doctor)
-        l_doc.addWidget(doc_btn)
+        self._doc_btn.clicked.connect(self._run_doctor)
+        l_doc.addWidget(self._doc_btn)
         l_doc.addWidget(self._doc_out, 1)
         tabs.addTab(t_doc, tr(self._lang, "tab_doctor"))
 
@@ -361,34 +366,54 @@ class SettingsDialog(QtWidgets.QDialog):
         root.addLayout(btns)
 
     def _run_doctor(self) -> None:
+        if self._doctor_running:
+            return
+        self._doctor_running = True
+        self._doc_btn.setEnabled(False)
+        self._doc_out.setPlainText(tr(self._lang, "doctor_running"))
         env = QtCore.QProcessEnvironment.systemEnvironment().toStringList()
         env_map = dict(item.split("=", 1) for item in env if "=" in item)
         key_env, _ = self._keystore.child_env()
         env_map.update(key_env)
-        try:
-            res = subprocess.run(
-                [sys.executable, "-m", "freefall.cli", "doctor"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env_map,
-                timeout=10,
-                creationflags=0x08000000 if sys.platform == "win32" else 0,
-            )
-            self._doc_out.setPlainText((res.stdout or "") + (res.stderr or ""))
-        except Exception as exc:
-            self._doc_out.setPlainText(str(exc))
+
+        def worker() -> None:
+            try:
+                res = subprocess.run(
+                    [sys.executable, "-m", "freefall.cli", "doctor"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=env_map,
+                    timeout=15,
+                    creationflags=0x08000000 if sys.platform == "win32" else 0,
+                )
+                output = (res.stdout or "") + (res.stderr or "")
+            except (OSError, subprocess.SubprocessError) as exc:
+                output = str(exc)
+            self._doctor_finished.emit(output)
+
+        threading.Thread(target=worker, name="freefall-doctor", daemon=True).start()
+
+    def _on_doctor_done(self, output: str) -> None:
+        self._doctor_running = False
+        self._doc_btn.setEnabled(True)
+        self._doc_out.setPlainText(output)
 
     def _save(self) -> None:
+        ollama = self._ollama_url.text().strip() or "http://127.0.0.1:11434/v1"
+        lmstudio = self._lmstudio_url.text().strip() or "http://127.0.0.1:1234/v1"
+        if not is_valid_http_url(ollama) or not is_valid_http_url(lmstudio):
+            QtWidgets.QMessageBox.warning(self, tr(self._lang, "settings_title"), tr(self._lang, "invalid_url"))
+            return
         spec = self._provider_custom.text().strip()
         if spec:
             self._settings.provider = spec
         self._settings.decider = self._decider_edit.text().strip() or "local"
         self._settings.stt = self._stt_edit.text().strip() or "openai:gpt-4o-mini-transcribe"
         self._settings.stt_language = str(self._stt_lang.currentData() or "")
-        self._settings.ollama_base_url = self._ollama_url.text().strip() or "http://127.0.0.1:11434/v1"
-        self._settings.lmstudio_base_url = self._lmstudio_url.text().strip() or "http://127.0.0.1:1234/v1"
+        self._settings.ollama_base_url = ollama
+        self._settings.lmstudio_base_url = lmstudio
         self._settings.hotkey = str(self._hotkey_combo.currentData() or "Ctrl+Alt+Space")
         self._settings.port = int(self._port_spin.value())
         self._settings.always_on_top = self._top_chk.isChecked()
@@ -453,6 +478,10 @@ class MainWindow(QtWidgets.QWidget):
         self._brain_pill.setStyleSheet(
             "padding: 2px 8px; border-radius: 10px; background: #1e293b; color: #fbbf24; font-size: 11px;"
         )
+        self._session_pill = QtWidgets.QLabel("○")
+        self._session_pill.setStyleSheet(
+            "padding: 2px 8px; border-radius: 10px; background: #1e293b; color: #94a3b8; font-size: 11px;"
+        )
         self._provider_lbl = QtWidgets.QLabel(self._settings.provider)
         self._provider_lbl.setStyleSheet("color: #94a3b8; font-size: 11px;")
 
@@ -470,6 +499,7 @@ class MainWindow(QtWidgets.QWidget):
 
         hdr.addWidget(self._title_lbl)
         hdr.addWidget(self._brain_pill)
+        hdr.addWidget(self._session_pill)
         hdr.addWidget(self._provider_lbl, 1)
         hdr.addWidget(self._compact_btn)
         hdr.addWidget(self._pin_btn)
@@ -518,12 +548,28 @@ class MainWindow(QtWidgets.QWidget):
         scope_row.addWidget(self._refresh_btn)
         root.addLayout(scope_row)
 
-        # Timeline
+        # Timeline + compact log controls
+        self._timeline_wrap = QtWidgets.QWidget()
+        tl_lay = QtWidgets.QVBoxLayout(self._timeline_wrap)
+        tl_lay.setContentsMargins(0, 0, 0, 0)
+        tl_lay.setSpacing(4)
         self._timeline = QtWidgets.QListWidget()
         self._timeline.setObjectName("Timeline")
         self._timeline.setWordWrap(True)
-        self._timeline.setVisible(not self._compact)
-        root.addWidget(self._timeline, 1)
+        tl_tools = QtWidgets.QHBoxLayout()
+        tl_tools.addStretch(1)
+        self._copy_log_btn = QtWidgets.QPushButton()
+        self._copy_log_btn.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+        self._copy_log_btn.clicked.connect(self._copy_timeline)
+        self._clear_log_btn = QtWidgets.QPushButton()
+        self._clear_log_btn.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+        self._clear_log_btn.clicked.connect(self._timeline.clear)
+        tl_tools.addWidget(self._copy_log_btn)
+        tl_tools.addWidget(self._clear_log_btn)
+        tl_lay.addWidget(self._timeline, 1)
+        tl_lay.addLayout(tl_tools)
+        self._timeline_wrap.setVisible(not self._compact)
+        root.addWidget(self._timeline_wrap, 1)
 
         # Input row
         inp_row = QtWidgets.QHBoxLayout()
@@ -575,8 +621,40 @@ class MainWindow(QtWidgets.QWidget):
         self._run_btn.setText(tr(lang, "run_btn"))
         self._clear_btn.setText(tr(lang, "clear_overlay"))
         self._stop_btn.setText(tr(lang, "stop_btn"))
+        self._copy_log_btn.setText(tr(lang, "copy_log"))
+        self._clear_log_btn.setText(tr(lang, "clear_log"))
         self.set_recording(bool(self._ptt_btn.property("recording")))
         self._provider_lbl.setText(self._settings.provider)
+
+    def set_session_status(self, state: str, detail: str = "") -> None:
+        lang = self._settings.language
+        colors = {
+            "idle": "#94a3b8",
+            "connecting": "#fbbf24",
+            "active": "#34d399",
+            "running": "#38bdf8",
+            "stopped": "#f87171",
+        }
+        keys = {
+            "idle": "session_idle",
+            "connecting": "session_connecting",
+            "active": "session_active",
+            "running": "session_running",
+            "stopped": "session_stopped",
+        }
+        self._session_pill.setText(f"○ {tr(lang, keys.get(state, 'session_idle'))}")
+        self._session_pill.setStyleSheet(
+            f"padding: 2px 8px; border-radius: 10px; background: #1e293b; color: {colors.get(state, '#94a3b8')}; font-size: 11px;"
+        )
+        if detail:
+            self._session_pill.setToolTip(detail)
+
+    def _copy_timeline(self) -> None:
+        lines = [self._timeline.item(i).text() for i in range(self._timeline.count())]
+        cb = QtWidgets.QApplication.clipboard()
+        if cb is not None and lines:
+            cb.setText("\n".join(lines))
+            self.append_log(tr(self._settings.language, "log_copied"), "info")
 
     def set_brain_status(self, state: str, detail: str = "") -> None:
         lang = self._settings.language
@@ -653,7 +731,7 @@ class MainWindow(QtWidgets.QWidget):
     def _toggle_compact(self) -> None:
         self._compact = not self._compact
         self._settings.compact = self._compact
-        self._timeline.setVisible(not self._compact)
+        self._timeline_wrap.setVisible(not self._compact)
         self._compact_btn.setText(tr(self._settings.language, "expand_btn" if self._compact else "compact_btn"))
         self.resize(self.width(), 220 if self._compact else 440)
 
@@ -666,7 +744,11 @@ class MainWindow(QtWidgets.QWidget):
             self._settings.drive_consented = True
 
         if mode == "background" and self._scope_combo.currentData() != "private":
+            self._scope_combo.blockSignals(True)
             self._scope_combo.setCurrentIndex(1)
+            self._app_combo.setEnabled(True)
+            self._scope_combo.blockSignals(False)
+            self.request_refresh_windows.emit()
             if not self.selected_private_app():
                 self.append_log(tr(self._settings.language, "need_private_app"), "warn")
         self.set_mode_ui(mode)

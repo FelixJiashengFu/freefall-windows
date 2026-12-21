@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import math
 import sys
 import time
@@ -11,6 +12,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from PySide6 import QtCore, QtGui, QtWidgets
+
+log = logging.getLogger(__name__)
 
 NAMED_COLORS: dict[str, str] = {
     "red": "#ef4444",
@@ -31,8 +34,28 @@ NAMED_COLORS: dict[str, str] = {
 }
 
 DEFAULT_FADE_MS = 6500
+FADE_OUT_S = 1.2
 MAX_VISIBLE_ITEMS = 24
 MAX_KEPT_ITEMS = 8
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
+def _item_opacity(item: DrawItem, now: float) -> float:
+    if item.expires_at is None:
+        return 1.0
+    rem = item.expires_at - now
+    if rem <= 0:
+        return 0.0
+    if rem < FADE_OUT_S:
+        return max(0.0, min(1.0, rem / FADE_OUT_S))
+    return 1.0
 
 
 def resolve_color(spec: str | None, fallback: str = "#f97316") -> QtGui.QColor:
@@ -114,8 +137,8 @@ class OverlayWindow(QtWidgets.QWidget):
             ws_ex_noactivate = 0x08000000
             ex = user32.GetWindowLongW(hwnd, gwl_exstyle)
             user32.SetWindowLongW(hwnd, gwl_exstyle, ex | ws_ex_transparent | ws_ex_layered | ws_ex_noactivate)
-        except Exception:
-            pass
+        except (OSError, ValueError, RuntimeError) as exc:
+            log.debug("Failed setting Win32 overlay exstyle: %s", exc)
 
     @property
     def item_count(self) -> int:
@@ -215,18 +238,25 @@ class OverlayWindow(QtWidgets.QWidget):
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QtGui.QPainter.RenderHint.TextAntialiasing, True)
 
+        now = time.monotonic()
+        painter.save()
         for item in self._items:
+            opacity = _item_opacity(item, now)
+            if opacity <= 0.0:
+                continue
+            painter.setOpacity(opacity)
             self._draw_item(painter, item)
+        painter.restore()
 
     def _draw_item(self, painter: QtGui.QPainter, item: DrawItem) -> None:
         d = item.data
         verb = item.verb
         color = resolve_color(d.get("color"))
-        width = float(d.get("width") or (14.0 if verb == "marker" else 3.0))
+        width = max(1.0, min(48.0, _safe_float(d.get("width"), 14.0 if verb == "marker" else 3.0)))
 
         if verb in ("box", "highlight", "ellipse"):
-            pt = self._to_local_pt(float(d.get("x", 0)), float(d.get("y", 0)))
-            w, h = self._to_local_size(float(d.get("w", 40)), float(d.get("h", 30)))
+            pt = self._to_local_pt(_safe_float(d.get("x")), _safe_float(d.get("y")))
+            w, h = self._to_local_size(_safe_float(d.get("w"), 40.0), _safe_float(d.get("h"), 30.0))
             rect = QtCore.QRectF(pt.x(), pt.y(), max(4.0, w), max(4.0, h))
             fill = QtGui.QColor(color)
             fill.setAlpha(42)
@@ -243,8 +273,8 @@ class OverlayWindow(QtWidgets.QWidget):
                 )
 
         elif verb == "circle":
-            c = self._to_local_pt(float(d.get("x", 0)), float(d.get("y", 0)))
-            r, _ = self._to_local_size(float(d.get("r", 24)), 0)
+            c = self._to_local_pt(_safe_float(d.get("x")), _safe_float(d.get("y")))
+            r, _ = self._to_local_size(_safe_float(d.get("r"), 24.0), 0)
             r = max(6.0, r)
             fill = QtGui.QColor(color)
             fill.setAlpha(36)
@@ -257,8 +287,8 @@ class OverlayWindow(QtWidgets.QWidget):
                 )
 
         elif verb in ("line", "arrow"):
-            p1 = self._to_local_pt(float(d.get("x1", 0)), float(d.get("y1", 0)))
-            p2 = self._to_local_pt(float(d.get("x2", 0)), float(d.get("y2", 0)))
+            p1 = self._to_local_pt(_safe_float(d.get("x1")), _safe_float(d.get("y1")))
+            p2 = self._to_local_pt(_safe_float(d.get("x2")), _safe_float(d.get("y2")))
             pen = QtGui.QPen(color, width, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
             painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
@@ -282,8 +312,9 @@ class OverlayWindow(QtWidgets.QWidget):
 
         elif verb in ("stroke", "pen", "marker"):
             raw_pts = d.get("points") or []
-            if len(raw_pts) >= 2:
-                pts = [self._to_local_pt(float(p[0]), float(p[1])) for p in raw_pts]
+            valid_pts = [p for p in raw_pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+            if len(valid_pts) >= 2:
+                pts = [self._to_local_pt(_safe_float(p[0]), _safe_float(p[1])) for p in valid_pts]
                 c = QtGui.QColor(color)
                 if verb == "marker":
                     c.setAlpha(96)
@@ -302,7 +333,7 @@ class OverlayWindow(QtWidgets.QWidget):
                 painter.drawPath(path)
 
         elif verb == "step":
-            pt = self._to_local_pt(float(d.get("x", 0)), float(d.get("y", 0)))
+            pt = self._to_local_pt(_safe_float(d.get("x")), _safe_float(d.get("y")))
             step_num = str(d.get("step") or 1)
             r = 15.0
             painter.setPen(QtGui.QPen(QtGui.QColor("#ffffff"), 2.0))
@@ -317,7 +348,7 @@ class OverlayWindow(QtWidgets.QWidget):
                 self._draw_badge_text(painter, QtCore.QPointF(pt.x() + r + 8, pt.y() - 13), str(d["text"]), color)
 
         elif verb == "point":
-            pt = self._to_local_pt(float(d.get("x", 0)), float(d.get("y", 0)))
+            pt = self._to_local_pt(_safe_float(d.get("x")), _safe_float(d.get("y")))
             painter.setPen(QtGui.QPen(color, 3.0))
             painter.setBrush(QtGui.QColor(color.red(), color.green(), color.blue(), 60))
             painter.drawEllipse(pt, 18.0, 18.0)
@@ -327,7 +358,7 @@ class OverlayWindow(QtWidgets.QWidget):
                 self._draw_badge_text(painter, QtCore.QPointF(pt.x() + 24, pt.y() - 13), str(d["text"]), color)
 
         elif verb in ("label", "text"):
-            pt = self._to_local_pt(float(d.get("x", 0)), float(d.get("y", 0)))
+            pt = self._to_local_pt(_safe_float(d.get("x")), _safe_float(d.get("y")))
             self._draw_badge_text(painter, pt, str(d.get("text") or ""), color)
 
         elif verb in ("card", "answer"):
@@ -335,7 +366,7 @@ class OverlayWindow(QtWidgets.QWidget):
             if not text:
                 return
             if "x" in d and "y" in d:
-                pt = self._to_local_pt(float(d["x"]), float(d["y"]))
+                pt = self._to_local_pt(_safe_float(d["x"]), _safe_float(d["y"]))
             else:
                 pt = QtCore.QPointF(32.0, 32.0)
             self._draw_card(painter, pt, text, color, wide=(verb == "answer"))
