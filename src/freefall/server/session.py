@@ -17,6 +17,7 @@ from .. import draw, instant
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
+from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -135,6 +136,11 @@ def failure_message(result) -> str:
         text = f"Stopped after {result.turns} turns without finishing"
     elif result.status == "timeout":
         text = "Task exceeded its time limit"
+    elif result.status == "stuck" and (result.error or "").startswith(REFUSED_STUCK):
+        text = (
+            "Stopped: every planned line was refused for several turns, so nothing ran "
+            "(for example a system shortcut, which Background and Private mode never send)"
+        )
     elif result.status == "stuck":
         text = "Stopped: " + (reason or "the same actions kept repeating")
     elif result.status == "stopped":

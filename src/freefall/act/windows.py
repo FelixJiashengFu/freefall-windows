@@ -173,12 +173,16 @@ EXTENDED_VKS = frozenset(
     {0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x90, 0x2C, 0x91, 0x5B, 0x5C, 0xA3, 0xA5}
 )
 
+# Pause between typed characters, each in its own SendInput call (upstream #939/#1260).
+TYPE_GAP_S = 0.015
+
 BUTTON_DOWN = {"left": MOUSEEVENTF_LEFTDOWN, "right": MOUSEEVENTF_RIGHTDOWN, "middle": MOUSEEVENTF_MIDDLEDOWN}
 BUTTON_UP = {"left": MOUSEEVENTF_LEFTUP, "right": MOUSEEVENTF_RIGHTUP, "middle": MOUSEEVENTF_MIDDLEUP}
 
 
 class WindowsBackend:
     name = "sendinput"
+    max_type_chars = 1_000
 
     def __init__(self) -> None:
         ensure_dpi_aware()
@@ -254,14 +258,28 @@ class WindowsBackend:
             self._dispatch(self._vk_inputs(vk, up=e.kind == "key_up"))
             return
         if e.kind == "unicode":
-            units = (e.text or "").encode("utf-16-le")
-            inputs = []
-            for i in range(0, len(units), 2):
-                code_unit = units[i] | (units[i + 1] << 8)
-                inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
-                inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
-            self._dispatch(inputs)
-            if inputs:
+            # Line breaks and tabs go as VK_RETURN / VK_TAB (CRLF collapses to
+            # one Return). One character per SendInput call spaced by TYPE_GAP_S
+            # prevents dropped/repeated chars in Windows 11 Notepad & WinUI apps.
+            text = (e.text or "").replace("\r\n", "\n")
+            if len(text) > self.max_type_chars:
+                raise ValueError(f"text too long for Windows SendInput ({len(text)} > {self.max_type_chars} chars)")
+            for n, ch in enumerate(text):
+                if n:
+                    time.sleep(TYPE_GAP_S)
+                inputs = []
+                vk = VK_NAMES["return"] if ch in ("\n", "\r") else VK_NAMES["tab"] if ch == "\t" else None
+                if vk is not None:
+                    inputs.extend(self._vk_inputs(vk, up=False))
+                    inputs.extend(self._vk_inputs(vk, up=True))
+                else:
+                    units = ch.encode("utf-16-le")
+                    for i in range(0, len(units), 2):
+                        code_unit = units[i] | (units[i + 1] << 8)
+                        inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
+                        inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+                self._dispatch(inputs)
+            if text:
                 time.sleep(0.004)
             return
         raise ValueError(f"unknown event kind {e.kind}")

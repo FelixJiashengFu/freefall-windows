@@ -133,15 +133,18 @@ def test_unicode_types_utf16_code_units_without_layout(backend):
     from freefall.act.events import OSEvent
 
     b, sent = backend
-    b.post(OSEvent("unicode", text="a\U0001f600"))
-    inputs = sent[-1]
-    assert len(inputs) == 6
-    assert [i.ki.wScan for i in inputs] == [0x61, 0x61, 0xD83D, 0xD83D, 0xDE00, 0xDE00]
-    assert [i.ki.dwFlags for i in inputs] == [
-        W.KEYEVENTF_UNICODE,
-        W.KEYEVENTF_UNICODE | W.KEYEVENTF_KEYUP,
-    ] * 3
-    assert all(i.ki.wVk == 0 and i.ki.dwExtraInfo == OUR_TAG for i in inputs)
+    b.post(OSEvent("unicode", text="a\r\n\t\U0001f600"))
+    # One SendInput call per character; surrogate pairs stay together; CRLF -> VK_RETURN; tab -> VK_TAB.
+    assert len(sent) == 4
+    assert [i.ki.wScan for i in sent[0]] == [0x61, 0x61]
+    assert [i.ki.dwFlags for i in sent[0]] == [W.KEYEVENTF_UNICODE, W.KEYEVENTF_UNICODE | W.KEYEVENTF_KEYUP]
+    assert [i.ki.wVk for i in sent[1]] == [W.VK_NAMES["return"], W.VK_NAMES["return"]]
+    assert [i.ki.wVk for i in sent[2]] == [W.VK_NAMES["tab"], W.VK_NAMES["tab"]]
+    assert [i.ki.wScan for i in sent[3]] == [0xD83D, 0xD83D, 0xDE00, 0xDE00]
+    assert all(i.ki.dwExtraInfo == OUR_TAG for call in sent for i in call)
+    assert all(i.ki.wVk == 0 for i in (*sent[0], *sent[3]))
+    with pytest.raises(ValueError, match="text too long"):
+        b.post(OSEvent("unicode", text="x" * (b.max_type_chars + 1)))
 
 
 def test_send_input_failure_surfaces_uipi(monkeypatch):
