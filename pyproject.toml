@@ -50,7 +50,7 @@ dependencies = [
   "certifi==2026.11.20",
   "h11==0.16.0",
   "httpcore==1.0.9",
-  "idna==3.21",
+  "idna==3.22",
   "typing-extensions==4.16.0",
   "websockets==17.4",
   # Dexter pointer lane: the dexter-server wire format is msgpack.
