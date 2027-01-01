@@ -6,6 +6,8 @@
 //! client without UI, Esc twice stops everything.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -72,6 +74,8 @@ pub type EventSink = Box<dyn FnMut(SessionEvent)>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
+/// How long one `wait` slice sleeps before the user monitor is polled again.
+const WAIT_SLICE: Duration = Duration::from_millis(20);
 
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
@@ -92,6 +96,12 @@ pub struct Client<T: Transport> {
     arbiter: InputArbiter,
     in_flight: Vec<String>,
     stopped: bool,
+    /// A wait was interrupted while it ran: the rest of this command batch
+    /// must not run, and its results are NACKed like any other takeover.
+    abort_batch: bool,
+    /// Optional signal from an embedder (the `--stdio` bridge) that the run
+    /// is being stopped. A wait checks it between slices.
+    stop_flag: Option<Arc<AtomicBool>>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -127,6 +137,8 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             in_flight: Vec::new(),
             stopped: false,
+            abort_batch: false,
+            stop_flag: None,
             monitor: None,
             confirm_handler: None,
             event_sink: None,
@@ -143,6 +155,13 @@ impl<T: Transport> Client<T> {
 
     pub fn set_event_sink(&mut self, sink: EventSink) {
         self.event_sink = Some(sink);
+    }
+
+    /// Let a wait notice that the consumer is stopping (the `--stdio` bridge
+    /// sets this from its stdin Stop command). Without it, a wait would only
+    /// end when its time is up or the user monitor interrupts it.
+    pub fn set_stop_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.stop_flag = Some(flag);
     }
 
     fn emit(&mut self, ev: SessionEvent) {
@@ -378,9 +397,29 @@ impl<T: Transport> Client<T> {
                 if ink.shape == "clear" {
                     self.active_drawings = false;
                     self.emit(SessionEvent::OverlayClear { by: "brain".into() });
-                } else if let Some(payload) = self.map_ink_draw(ink) {
-                    self.active_drawings = true;
-                    self.emit(SessionEvent::OverlayDraw(payload));
+                } else {
+                    match self.map_ink_draw(ink) {
+                        Ok(Some(payload)) => {
+                            self.active_drawings = true;
+                            self.emit(SessionEvent::OverlayDraw(payload));
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            // ink.draw has no reply channel. Keep the password
+                            // field untouched and surface the same refusal code
+                            // the draw lines use.
+                            self.log.push(format!("ink.draw refused: {e}"));
+                            let code = if e.starts_with("draw_secure_field") {
+                                "draw_secure_field"
+                            } else {
+                                "ink_draw"
+                            };
+                            self.emit(SessionEvent::Error {
+                                code: code.into(),
+                                message: e,
+                            });
+                        }
+                    }
                 }
             }
             BrainEvent::Commands(c) => {
@@ -402,6 +441,21 @@ impl<T: Transport> Client<T> {
                         break;
                     }
                     results.push(self.execute(cmd));
+                    // A wait can be interrupted while it runs (Esc twice, a
+                    // takeover, or the bridge stopping). Its NACK has gone
+                    // out; this batch ends here, the rest never runs.
+                    if self.abort_batch {
+                        self.abort_batch = false;
+                        let at = self.now();
+                        results.extend(c.cmds[i + 1..].iter().map(|c| CommandResult {
+                            cmd_id: c.cmd_id.clone(),
+                            ok: false,
+                            at,
+                            error: Some("bad_command: interrupted by the user".into()),
+                            observed: None,
+                        }));
+                        break;
+                    }
                 }
                 self.in_flight.clear();
                 self.results.extend(results.iter().cloned());
@@ -485,6 +539,11 @@ impl<T: Transport> Client<T> {
         if let Line::Draw(draw) = &line {
             return self.run_draw(c, draw);
         }
+        // `wait` posts nothing, but the brain expects the delay before it is
+        // acknowledged. Handle it before the no-input shortcut.
+        if let Line::Wait { ms } = &line {
+            return self.wait_for(*ms);
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -541,6 +600,34 @@ impl<T: Transport> Client<T> {
                 self.log.push(format!("release failed: {e}"));
                 Vec::new()
             }
+        }
+    }
+
+    /// Sleep for a `wait MS` line in short slices so takeover, Esc twice and
+    /// an embedder's Stop interrupt it instead of sleeping the full time.
+    fn wait_for(&mut self, ms: u64) -> Result<Value, String> {
+        if ms == 0 {
+            return Ok(json!({ "via": "noop" }));
+        }
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        loop {
+            if self.stopped {
+                self.abort_batch = true;
+                return Err("bad_command: stopped by the user".into());
+            }
+            if self.stop_flag.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                self.abort_batch = true;
+                return Err("bad_command: stopped by the user".into());
+            }
+            if self.poll_user()? != Decision::Ignore {
+                self.abort_batch = true;
+                return Err("bad_command: interrupted by the user".into());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(json!({ "via": "noop" }));
+            }
+            std::thread::sleep((deadline - now).min(WAIT_SLICE));
         }
     }
 
@@ -607,62 +694,114 @@ impl<T: Transport> Client<T> {
             .any(|sr| x >= sr[0] && x < sr[0] + sr[2] && y >= sr[1] && y < sr[1] + sr[3])
     }
 
-    fn map_ink_draw(&self, ink: &InkDraw) -> Option<Value> {
-        let map = self.frames.back().map(|(_, m)| *m)?;
-        let sx = map.region[2] / map.frame[0].max(1) as f64;
-        let sy = map.region[3] / map.frame[1].max(1) as f64;
+    /// True when a frame-pixel segment intersects any secure rect. A line can
+    /// cross a password field with both endpoints outside it; checking only
+    /// the ends would draw over the field.
+    fn segment_hits_secure(&self, x1: f64, y1: f64, x2: f64, y2: f64) -> bool {
+        self.last_secure_rects
+            .iter()
+            .any(|rect| segment_hits_rect(x1, y1, x2, y2, *rect))
+    }
+
+    /// Would a legacy ink.draw (frame pixels) cover a password field? The
+    /// same rule as the draw lines: a shape's frame box, or its points, must
+    /// stay off every secure rect. Missing parameters leave it to the mapper
+    /// to drop the line without drawing anything.
+    fn ink_covers_secure(&self, ink: &InkDraw) -> bool {
         let p = &ink.params;
-        let mx = |v: f64| map.region[0] + v * sx;
-        let my = |v: f64| map.region[1] + v * sy;
-        let mut obj = serde_json::Map::new();
-        let verb = if ink.shape == "rect" { "box" } else { ink.shape.as_str() };
-        obj.insert("verb".into(), json!(verb));
-        if let Some(c) = &ink.color {
-            obj.insert("color".into(), json!(c));
-        }
-        if let Some(ttl) = ink.ttl_ms {
-            obj.insert("ttl_ms".into(), json!(ttl));
-        }
+        let num = |key: &str| p.get(key).and_then(|v| v.as_f64());
+        let box_hit = |x: f64, y: f64, w: f64, h: f64| {
+            self.overlaps_secure([x.floor() as i64, y.floor() as i64, w.ceil() as i64, h.ceil() as i64])
+        };
+        let point_hit = |x: f64, y: f64| self.point_in_secure(x.floor() as i64, y.floor() as i64);
         match ink.shape.as_str() {
-            "circle" => {
-                let x = p.get("x").and_then(|v| v.as_f64())?;
-                let y = p.get("y").and_then(|v| v.as_f64())?;
-                let r = p.get("r").and_then(|v| v.as_f64()).unwrap_or(20.0);
-                obj.insert("x".into(), json!(mx(x)));
-                obj.insert("y".into(), json!(my(y)));
-                obj.insert("r".into(), json!(r * (sx + sy) * 0.5));
-            }
-            "rect" => {
-                let x = p.get("x").and_then(|v| v.as_f64())?;
-                let y = p.get("y").and_then(|v| v.as_f64())?;
-                let w = p.get("w").and_then(|v| v.as_f64())?;
-                let h = p.get("h").and_then(|v| v.as_f64())?;
-                obj.insert("x".into(), json!(mx(x)));
-                obj.insert("y".into(), json!(my(y)));
-                obj.insert("w".into(), json!(w * sx));
-                obj.insert("h".into(), json!(h * sy));
-            }
-            "arrow" | "line" => {
-                let x1 = p.get("x1").and_then(|v| v.as_f64())?;
-                let y1 = p.get("y1").and_then(|v| v.as_f64())?;
-                let x2 = p.get("x2").and_then(|v| v.as_f64())?;
-                let y2 = p.get("y2").and_then(|v| v.as_f64())?;
-                obj.insert("x1".into(), json!(mx(x1)));
-                obj.insert("y1".into(), json!(my(y1)));
-                obj.insert("x2".into(), json!(mx(x2)));
-                obj.insert("y2".into(), json!(my(y2)));
-            }
-            "text" => {
-                let x = p.get("x").and_then(|v| v.as_f64())?;
-                let y = p.get("y").and_then(|v| v.as_f64())?;
-                let text = p.get("text").and_then(|v| v.as_str())?;
-                obj.insert("x".into(), json!(mx(x)));
-                obj.insert("y".into(), json!(my(y)));
-                obj.insert("text".into(), json!(text));
-            }
-            _ => return None,
+            "rect" => match (num("x"), num("y"), num("w"), num("h")) {
+                (Some(x), Some(y), Some(w), Some(h)) => box_hit(x, y, w, h),
+                _ => false,
+            },
+            "circle" => match (num("x"), num("y")) {
+                (Some(x), Some(y)) => {
+                    let r = num("r").unwrap_or(20.0).max(0.0);
+                    box_hit(x - r, y - r, 2.0 * r, 2.0 * r)
+                }
+                _ => false,
+            },
+            "arrow" | "line" => match (num("x1"), num("y1"), num("x2"), num("y2")) {
+                (Some(x1), Some(y1), Some(x2), Some(y2)) => self.segment_hits_secure(x1, y1, x2, y2),
+                _ => false,
+            },
+            "text" => match (num("x"), num("y")) {
+                (Some(x), Some(y)) => point_hit(x, y),
+                _ => false,
+            },
+            _ => false,
         }
-        Some(Value::Object(obj))
+    }
+
+    fn map_ink_draw(&self, ink: &InkDraw) -> Result<Option<Value>, String> {
+        let Some(map) = self.frames.back().map(|(_, m)| *m) else {
+            return Ok(None);
+        };
+        if self.ink_covers_secure(ink) {
+            return Err("draw_secure_field: never drawn over a password field".into());
+        }
+        let build = || -> Option<Value> {
+            let sx = map.region[2] / map.frame[0].max(1) as f64;
+            let sy = map.region[3] / map.frame[1].max(1) as f64;
+            let p = &ink.params;
+            let mx = |v: f64| map.region[0] + v * sx;
+            let my = |v: f64| map.region[1] + v * sy;
+            let mut obj = serde_json::Map::new();
+            let verb = if ink.shape == "rect" { "box" } else { ink.shape.as_str() };
+            obj.insert("verb".into(), json!(verb));
+            if let Some(c) = &ink.color {
+                obj.insert("color".into(), json!(c));
+            }
+            if let Some(ttl) = ink.ttl_ms {
+                obj.insert("ttl_ms".into(), json!(ttl));
+            }
+            match ink.shape.as_str() {
+                "circle" => {
+                    let x = p.get("x").and_then(|v| v.as_f64())?;
+                    let y = p.get("y").and_then(|v| v.as_f64())?;
+                    let r = p.get("r").and_then(|v| v.as_f64()).unwrap_or(20.0);
+                    obj.insert("x".into(), json!(mx(x)));
+                    obj.insert("y".into(), json!(my(y)));
+                    obj.insert("r".into(), json!(r * (sx + sy) * 0.5));
+                }
+                "rect" => {
+                    let x = p.get("x").and_then(|v| v.as_f64())?;
+                    let y = p.get("y").and_then(|v| v.as_f64())?;
+                    let w = p.get("w").and_then(|v| v.as_f64())?;
+                    let h = p.get("h").and_then(|v| v.as_f64())?;
+                    obj.insert("x".into(), json!(mx(x)));
+                    obj.insert("y".into(), json!(my(y)));
+                    obj.insert("w".into(), json!(w * sx));
+                    obj.insert("h".into(), json!(h * sy));
+                }
+                "arrow" | "line" => {
+                    let x1 = p.get("x1").and_then(|v| v.as_f64())?;
+                    let y1 = p.get("y1").and_then(|v| v.as_f64())?;
+                    let x2 = p.get("x2").and_then(|v| v.as_f64())?;
+                    let y2 = p.get("y2").and_then(|v| v.as_f64())?;
+                    obj.insert("x1".into(), json!(mx(x1)));
+                    obj.insert("y1".into(), json!(my(y1)));
+                    obj.insert("x2".into(), json!(mx(x2)));
+                    obj.insert("y2".into(), json!(my(y2)));
+                }
+                "text" => {
+                    let x = p.get("x").and_then(|v| v.as_f64())?;
+                    let y = p.get("y").and_then(|v| v.as_f64())?;
+                    let text = p.get("text").and_then(|v| v.as_str())?;
+                    obj.insert("x".into(), json!(mx(x)));
+                    obj.insert("y".into(), json!(my(y)));
+                    obj.insert("text".into(), json!(text));
+                }
+                _ => return None,
+            }
+            Some(Value::Object(obj))
+        };
+        Ok(build())
     }
 
     fn run_draw(&mut self, c: &WireCommand, d: &DrawCommand) -> Result<Value, String> {
@@ -726,6 +865,17 @@ impl<T: Transport> Client<T> {
                 out.insert("y".into(), json!(gy + gh * 0.5));
                 out.insert("r".into(), json!((gw.max(gh) * 0.5).max(14.0)));
             } else if d.verb == "arrow" {
+                // The stem starts up-left of the element and ends at its
+                // centre. Check the whole segment in frame pixels, not only
+                // the element's box: it can cross another password field.
+                let start = (
+                    (el.x as f64 - 48.0 / sx).max(12.0 / sx),
+                    (el.y as f64 - 36.0 / sy).max(12.0 / sy),
+                );
+                let end = (el.x as f64 + el.w as f64 * 0.5, el.y as f64 + el.h as f64 * 0.5);
+                if self.segment_hits_secure(start.0, start.1, end.0, end.1) {
+                    return Err("draw_secure_field: never drawn over a password field".into());
+                }
                 out.insert("x1".into(), json!((gx - 48.0).max(m.region[0] + 12.0)));
                 out.insert("y1".into(), json!((gy - 36.0).max(m.region[1] + 12.0)));
                 out.insert("x2".into(), json!(gx + gw * 0.5));
@@ -764,7 +914,7 @@ impl<T: Transport> Client<T> {
                 }
                 "line" | "arrow" if d.nums.len() >= 4 => {
                     let [x1, y1, x2, y2] = [d.nums[0], d.nums[1], d.nums[2], d.nums[3]];
-                    if self.point_in_secure(x1, y1) || self.point_in_secure(x2, y2) {
+                    if self.segment_hits_secure(x1 as f64, y1 as f64, x2 as f64, y2 as f64) {
                         return Err("draw_secure_field: never drawn over a password field".into());
                     }
                     out.insert("x1".into(), json!(mx(x1)));
@@ -774,7 +924,12 @@ impl<T: Transport> Client<T> {
                 }
                 "stroke" if d.nums.len() >= 4 => {
                     let pts: Vec<[f64; 2]> = d.nums.chunks_exact(2).map(|p| [mx(p[0]), my(p[1])]).collect();
-                    if d.nums.chunks_exact(2).any(|p| self.point_in_secure(p[0], p[1])) {
+                    let points: Vec<(i64, i64)> = d.nums.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+                    if points.iter().any(|(x, y)| self.point_in_secure(*x, *y))
+                        || points.windows(2).any(|w| {
+                            self.segment_hits_secure(w[0].0 as f64, w[0].1 as f64, w[1].0 as f64, w[1].1 as f64)
+                        })
+                    {
                         return Err("draw_secure_field: never drawn over a password field".into());
                     }
                     out.insert("points".into(), json!(pts));
@@ -787,11 +942,14 @@ impl<T: Transport> Client<T> {
                     }
                     let mut pts = vec![[mx(cx), my(cy)]];
                     for mv in d.nums[2..].chunks_exact(2) {
-                        cx += mv[0];
-                        cy += mv[1];
-                        if self.point_in_secure(cx, cy) {
+                        let (nx, ny) = (cx + mv[0], cy + mv[1]);
+                        if self.point_in_secure(nx, ny)
+                            || self.segment_hits_secure(cx as f64, cy as f64, nx as f64, ny as f64)
+                        {
                             return Err("draw_secure_field: never drawn over a password field".into());
                         }
+                        cx = nx;
+                        cy = ny;
                         pts.push([mx(cx), my(cy)]);
                     }
                     out.insert("points".into(), json!(pts));
@@ -942,4 +1100,40 @@ fn collect_secure_rects(nodes: &[AxNode], out: &mut Vec<[i64; 4]>) {
         }
         collect_secure_rects(&n.children, out);
     }
+}
+
+/// Liang–Barsky: does the segment (x1, y1)-(x2, y2) in frame pixels intersect
+/// the rectangle `[x, y, w, h]`? Endpoints inside count; so does a line that
+/// only crosses the rectangle between its endpoints.
+fn segment_hits_rect(x1: f64, y1: f64, x2: f64, y2: f64, rect: [i64; 4]) -> bool {
+    let [rx, ry, rw, rh] = rect;
+    if rw <= 0 || rh <= 0 {
+        return false;
+    }
+    let (xmin, ymin) = (rx as f64, ry as f64);
+    let (xmax, ymax) = ((rx + rw) as f64, (ry + rh) as f64);
+    let (dx, dy) = (x2 - x1, y2 - y1);
+    let mut t0 = 0.0_f64;
+    let mut t1 = 1.0_f64;
+    for (p, q) in [(-dx, x1 - xmin), (dx, xmax - x1), (-dy, y1 - ymin), (dy, ymax - y1)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false; // parallel to this edge and outside it
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            if r > t1 {
+                return false;
+            }
+            t0 = t0.max(r);
+        } else {
+            if r < t0 {
+                return false;
+            }
+            t1 = t1.min(r);
+        }
+    }
+    t0 <= t1
 }

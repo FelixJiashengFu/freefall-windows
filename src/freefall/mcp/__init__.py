@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
@@ -147,8 +148,15 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         decider: str | None = None,
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
-        without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent."""
-        return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
+        without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent.
+        A provider or decider may be named only when it is the user's configured one, the fake
+        provider, or a local loopback server; other cloud choices are refused."""
+        try:
+            return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
+        except ValueError as exc:
+            # An expected refusal (busy, dry-run-only, provider not allowed):
+            # let the caller read the reason instead of "Error executing tool".
+            raise ToolError(str(exc)) from None
 
     @m.tool()
     async def freefall_task_status(id: int) -> dict:

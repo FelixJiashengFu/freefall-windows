@@ -107,6 +107,9 @@ pub struct FakeInput {
     pub held: Rc<RefCell<Held>>,
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
+    /// How many `release_all` calls still fail (UIPI, a secure desktop). A
+    /// failed release keeps `held`, as the Windows backend must.
+    pub release_fails: Rc<RefCell<usize>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
 }
 
@@ -143,6 +146,13 @@ impl Input for FakeInput {
         self.held.borrow().names()
     }
     fn release_all(&mut self) -> Result<Vec<String>, String> {
+        {
+            let mut fails = self.release_fails.borrow_mut();
+            if *fails > 0 {
+                *fails -= 1;
+                return Err("input: release blocked (fake)".into());
+            }
+        }
         let names = self.held.borrow().names();
         let ups = self.held.borrow().release_events();
         let mode = self.posted.borrow().last().map(|(m, _)| *m).unwrap_or(Mode::Drive);
@@ -173,6 +183,7 @@ pub struct FakeHandles {
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
+    pub release_fails: Rc<RefCell<usize>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
 }
@@ -201,6 +212,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),
+        release_fails: input.release_fails.clone(),
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
     };

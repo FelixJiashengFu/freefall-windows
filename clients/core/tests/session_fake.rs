@@ -1,7 +1,7 @@
 //! A whole client session against a scripted brain in memory, with the fake
 //! OS backends. Nothing on this machine is captured or touched.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
@@ -499,6 +499,147 @@ fn a_failed_post_releases_and_so_do_release_all_and_exit() {
 }
 
 #[test]
+fn a_blocked_release_keeps_held_for_drop_to_retry() {
+    let (mut c, mut brain, h) = drive_session();
+    command(&mut brain, &mut c, json!([cmd("c1", "hold control")]));
+    assert_eq!(h.held.borrow().names(), ["control"]);
+    // UIPI or a secure desktop refuses the release: nothing may be forgotten.
+    *h.release_fails.borrow_mut() = 1;
+    assert!(c.release_input().is_empty());
+    assert_eq!(h.held.borrow().names(), ["control"], "refused release stays held");
+    // Drop is the next attempt and can let it go once Windows allows it.
+    drop(c);
+    assert!(h.held.borrow().is_empty());
+    assert_eq!(h.released.borrow().last().unwrap(), &vec!["control".to_string()]);
+}
+
+#[test]
+fn a_cut_short_post_keeps_held_until_a_retry_succeeds() {
+    let (mut c, mut brain, h) = drive_session();
+    // The batch is cut after its first event, and both the post's own release
+    // and the session's immediate retry are blocked (as under UIPI).
+    *h.fail_after.borrow_mut() = Some(1);
+    *h.release_fails.borrow_mut() = 2;
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "press control+c")]));
+    assert_eq!(r[0]["ok"], json!(false));
+    assert_eq!(
+        h.held.borrow().names(),
+        ["control"],
+        "a refused release is not forgotten"
+    );
+    drop(c);
+    assert!(h.held.borrow().is_empty());
+    assert_eq!(h.released.borrow().last().unwrap(), &vec!["control".to_string()]);
+}
+
+#[test]
+fn wait_actually_delays_before_it_is_acknowledged() {
+    let (mut c, mut brain, h) = drive_session();
+    let started = Instant::now();
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "wait 200")]));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(150),
+        "wait 200 was acknowledged after {elapsed:?}"
+    );
+    assert!(elapsed < Duration::from_secs(5), "wait 200 took {elapsed:?}");
+    assert_eq!(r[0]["observed"]["via"], json!("noop"));
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn wait_still_delays_in_dry_run_and_posts_nothing() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    let started = Instant::now();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "wait 60", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    assert!(started.elapsed() >= Duration::from_millis(40));
+    assert_eq!(r[0]["observed"]["via"], json!("noop"));
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn wait_is_interrupted_by_escape_twice() {
+    // Background: single Esc is ignored, Esc twice kills the run and the
+    // batch's remaining command never runs.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    let bg = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background"});
+    c.set_user_monitor(monitor(vec![vec![], vec![esc(1.0), esc(1.2)]]));
+    let started = Instant::now();
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [bg("c1", "wait 5000"), bg("c2", "click 10 10")]}),
+    );
+    c.pump(T).unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "wait was not interrupted promptly: {elapsed:?}"
+    );
+    assert_eq!(
+        brain.expect("computer.input.nack")["scope"],
+        json!("escape"),
+        "the interrupted wait sends its NACK"
+    );
+    let results = brain.expect("computer.command.results")["results"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert!(results.iter().all(|r| r["ok"] == json!(false)));
+    assert!(
+        results.iter().all(|r| r["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("interrupted by the user"))),
+        "{results:?}"
+    );
+    assert!(c.stopped());
+    assert!(h.posted.borrow().is_empty(), "the command after the wait never ran");
+}
+
+#[test]
+fn wait_stops_when_an_embedder_asks_the_run_to_stop() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (mut c, mut brain, h) = drive_session();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    c.set_stop_flag(stop);
+    // The --stdio bridge sets this from its stdin thread when Stop arrives.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let started = Instant::now();
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [cmd("c1", "wait 5000"), cmd("c2", "press a")]}),
+    );
+    c.pump(T).unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "wait ignored the stop signal for {elapsed:?}"
+    );
+    let results = brain.expect("computer.command.results")["results"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results[0]["error"], json!("bad_command: stopped by the user"));
+    assert_eq!(results[1]["error"], json!("bad_command: interrupted by the user"));
+    assert!(
+        !c.stopped(),
+        "the embedder owns the stop; the session does not claim Esc twice"
+    );
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
 fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let open = |name: &str, mode: &str| json!([{"cmd_id": "c1", "line": format!("open \"{name}\""), "frame_seq": 1, "mode": mode}]);
     let (mut c, mut brain, _) = session(Mode::DryRun, false);
@@ -608,4 +749,163 @@ fn draw_capability_overlay_secure_field_single_esc_and_audio() {
     assert_eq!(brain.expect("media"), json!({"kind": 2, "seq": 1}));
     assert_eq!(brain.expect("media"), json!({"kind": 2, "seq": 2}));
     assert_eq!(brain.expect("input.audio.end"), json!({}));
+}
+
+#[test]
+fn ink_draw_never_covers_a_password_field() {
+    use freefall_client_core::session::SessionEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(Some(APP));
+    h.tree.borrow_mut().push(AxNode {
+        role: "field".into(),
+        title: Some("Password".into()),
+        secure: true,
+        owner: Some(APP),
+        rect: [100, 100, 120, 30],
+        ..Default::default()
+    });
+    h.tree.borrow_mut().push(button("Submit", [300, 200, 80, 30], true));
+
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Guide;
+    cfg.enable_draw = true;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "FixtureApp".into(),
+    };
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    let events: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let ev = events.clone();
+    c.set_event_sink(Box::new(move |event| match event {
+        SessionEvent::OverlayDraw(v) => ev
+            .borrow_mut()
+            .push(format!("draw:{}", v["verb"].as_str().unwrap_or_default())),
+        SessionEvent::Error { code, .. } => ev.borrow_mut().push(format!("err:{code}")),
+        _ => {}
+    }));
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+
+    // Every ink.draw shape the mapper supports must be refused when it would
+    // land on the secure field's frame (or start/end in it).
+    for ink in [
+        json!({"shape": "rect", "params": {"x": 110, "y": 110, "w": 30, "h": 10}}),
+        json!({"shape": "circle", "params": {"x": 160, "y": 115, "r": 10}}),
+        json!({"shape": "arrow", "params": {"x1": 10, "y1": 10, "x2": 160, "y2": 115}}),
+        // Both endpoints outside the secure field, the line crosses it.
+        json!({"shape": "arrow", "params": {"x1": 50, "y1": 80, "x2": 250, "y2": 150}}),
+        json!({"shape": "line", "params": {"x1": 160, "y1": 115, "x2": 10, "y2": 10}}),
+        json!({"shape": "text", "params": {"x": 110, "y": 110, "text": "password"}}),
+    ] {
+        brain.say("ink.draw", ink);
+        c.pump(T).unwrap();
+    }
+    assert_eq!(
+        events.borrow().iter().filter(|e| *e == "err:draw_secure_field").count(),
+        6,
+        "{:?}",
+        events.borrow()
+    );
+    assert!(
+        events.borrow().iter().all(|e| !e.starts_with("draw:")),
+        "a secure ink shape was drawn: {:?}",
+        events.borrow()
+    );
+    assert!(c.log.iter().any(|l| l.contains("draw_secure_field")), "{:?}", c.log);
+
+    // Outside the secure field an ink.draw still reaches the overlay.
+    brain.say(
+        "ink.draw",
+        json!({"shape": "rect", "params": {"x": 10, "y": 10, "w": 20, "h": 20}}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(events.borrow().last().map(String::as_str), Some("draw:box"));
+    // A circle that only borders the secure field is not over it.
+    brain.say(
+        "ink.draw",
+        json!({"shape": "circle", "params": {"x": 40, "y": 40, "r": 10}}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(events.borrow().last().map(String::as_str), Some("draw:circle"));
+    // An arrow with both endpoints outside and no crossing is still allowed.
+    brain.say(
+        "ink.draw",
+        json!({"shape": "arrow", "params": {"x1": 10, "y1": 10, "x2": 90, "y2": 90}}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(events.borrow().last().map(String::as_str), Some("draw:arrow"));
+    assert_eq!(events.borrow().len(), 9, "{:?}", events.borrow());
+}
+
+#[test]
+fn draw_lines_crossing_a_secure_field_are_refused() {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(Some(APP));
+    let secure = |rect| AxNode {
+        role: "field".into(),
+        title: Some("Password".into()),
+        secure: true,
+        owner: Some(APP),
+        rect,
+        ..Default::default()
+    };
+    h.tree.borrow_mut().extend([
+        secure([100, 100, 120, 30]),
+        secure([260, 160, 30, 20]),
+        button("Submit", [300, 200, 80, 30], true),
+    ]);
+
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Guide;
+    cfg.enable_draw = true;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "FixtureApp".into(),
+    };
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+
+    let line = |line: &str| json!({"cmd_id": line, "line": line, "frame_seq": 1, "mode": "guide"});
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            // Endpoints outside, segment crosses the first field.
+            line("line 50 80 250 150"),
+            line("arrow 50 80 250 150"),
+            line("stroke 50 80 250 150"),
+            line("pen 50 80 200 70"),
+            // Outside and not crossing: still allowed.
+            line("line 10 10 90 90"),
+            line("pen 10 10 30 30"),
+            // The arrow stem of element #1 (Submit) crosses the second field.
+            json!({"cmd_id": "e1", "line": "arrow #1", "frame_seq": 1, "mode": "guide", "element": {"table": "t1", "n": 1}}),
+        ]),
+    );
+    for i in [0, 1, 2, 3, 6] {
+        assert!(
+            r[i]["error"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("draw_secure_field")),
+            "case {i}: {}",
+            r[i]
+        );
+    }
+    for i in [4, 5] {
+        assert_eq!(r[i]["observed"]["via"], json!("overlay"), "case {i}: {}", r[i]);
+    }
 }

@@ -3,6 +3,8 @@
 
     python3 scripts/ci/gate.py pins [--out FILE]   every Python dependency is pinned exactly;
                                                    writes them (markers dropped) for pip-audit
+    python3 scripts/ci/gate.py audit-exceptions [--file FILE]
+                                                   documented, unexpired exceptions for pip-audit
     python3 scripts/ci/gate.py leaks               no machine paths or personal emails in tracked text files
     python3 scripts/ci/gate.py workflows           workflow policy: no pull_request_target, actions
                                                    pinned by commit, read-only token by default,
@@ -18,6 +20,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -47,6 +50,45 @@ def pins(out: Path | None) -> list[str]:
     if out and not problems:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("".join(line + "\n" for line in sorted(lines, key=str.lower)))
+    return problems
+
+
+# ---------------------------------------------------------- audit exceptions
+# One exception per line:
+#   <vulnerability id> <expires YYYY-MM-DD> <package>@<version> <reason>
+# A vulnerable dependency is allowed to pass pip-audit only through an entry
+# here, and only until its expiry date. The date is deliberately mandatory:
+# security debt must be re-reviewed rather than silently renewed forever.
+AUDIT_EXCEPTION = re.compile(r"^([A-Z]+-[A-Za-z0-9-]+)\s+(\S+)\s+(\S+)\s+(.+)$")
+
+
+def audit_exceptions(path: Path | None = None, today: date | None = None) -> list[str]:
+    """Check the pip-audit exception list for malformed and expired entries."""
+    if path is None:
+        path = ROOT / "scripts" / "ci" / "pip-audit-ignore.txt"
+    if not path.is_file():
+        return [f"{path}: audit exception file is missing"]
+    today = today or date.today()
+    problems: list[str] = []
+    for i, line in enumerate(path.read_text().splitlines(), start=1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = AUDIT_EXCEPTION.match(line)
+        if not m:
+            problems.append(f"{path}:{i}: expected '<id> <YYYY-MM-DD> <package>@<version> <reason>'")
+            continue
+        vuln_id, expires, package, reason = m.groups()
+        try:
+            expiry = date.fromisoformat(expires)
+        except ValueError:
+            problems.append(f"{path}:{i}: invalid expiry date {expires!r}")
+            continue
+        if "@" not in package:
+            problems.append(f"{path}:{i}: package must be package@version, got {package!r}")
+        if expiry < today:
+            problems.append(f"{path}:{i}: exception for {vuln_id} expired on {expires}; upgrade or remove it")
+        if not reason.strip():
+            problems.append(f"{path}:{i}: {vuln_id} has no reason")
     return problems
 
 
@@ -158,11 +200,15 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pins")
     p.add_argument("--out", type=Path)
+    ae = sub.add_parser("audit-exceptions")
+    ae.add_argument("--file", type=Path)
     sub.add_parser("leaks")
     sub.add_parser("workflows")
     args = ap.parse_args(argv)
     if args.cmd == "pins":
         problems = pins(args.out)
+    elif args.cmd == "audit-exceptions":
+        problems = audit_exceptions(args.file)
     elif args.cmd == "leaks":
         problems = leaks()
     else:

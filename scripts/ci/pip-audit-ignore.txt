@@ -1,0 +1,12 @@
+# Time-bounded exceptions for `make ci-deps` (pip-audit). One per line:
+#   <vulnerability id> <expires YYYY-MM-DD> <package>@<version> <reason>
+# The gate rejects malformed or expired entries. Remove an exception as soon as
+# a fixed release is available; extend it only after re-reviewing the exposure.
+#
+# pillow 13.0.0 was the newest release on PyPI when this was written
+# (2027-01-01), and the advisory against it has no patched version yet.
+# CVE-2026-137940 is in Pillow's ImageMath division helper. Freefall does not
+# use ImageMath: it passes screenshots received from its own loopback native
+# client through resize/encode/diff helpers. Re-check when Pillow publishes a
+# fix; do not let this exception outlive its review date.
+CVE-2026-137940 2027-02-28 pillow@13.0.0 ImageMath division helper is unused; frames come from the local client

@@ -152,6 +152,24 @@ def test_windows_prompt_preserves_coordinate_space_and_pointer():
     assert prompt.GRID_NOTE in text and prompt.POINT_PROMPT in text
 
 
+def test_windows_prompt_shows_doubled_backslashes_for_a_typed_path():
+    # A single backslash-n in a quoted type line is a newline, so a path like
+    # "C:\new\temp" would press Return and insert a tab. The Windows prompt
+    # must show a path whose backslashes are doubled, and that example must
+    # parse back to the real path.
+    import re
+
+    text = prompt.system_prompt("norm1000", platform="windows")
+    assert "backslash twice" in text
+    example = re.search(r'type "C:[^"]*"', text)
+    assert example, "the Windows prompt shows a typed path example"
+    command = parse_line(example.group(0))
+    assert command is not None and command.args["text"] == r"C:\Users\me\notes.txt"
+    assert "\n" not in command.args["text"] and "\t" not in command.args["text"]
+    # The newline escape documented for type stays as it was.
+    assert parse_line(r'type "one\ntwo"').args["text"] == "one\ntwo"
+
+
 def test_windows_capture_never_silently_ignores_exclusions():
     with pytest.raises(backends.CaptureError, match="exclude-app"):
         backends.make_backend("auto", ["secret"])

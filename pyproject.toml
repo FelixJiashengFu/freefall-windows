@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "freefall"
 version = "0.1.0"
-description = "Open-source, model-agnostic voice-and-screen computer-use agent for macOS, with an experimental Windows CLI"
+description = "Open-source, model-agnostic voice-and-screen computer-use agent for Windows 10/11, with a PySide6 companion and native Rust client"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"

@@ -312,14 +312,20 @@ impl Input for WinInput {
         if self.held.is_empty() {
             return Ok(Vec::new());
         }
-        let names = self.held.names();
         let (screen, layout) = screen_and_layout();
-        let records = keys::release_records(&self.held, screen, &layout_fn(layout));
-        // Forget them either way: retrying a blocked release would only repeat.
-        self.held.clear();
-        if send(&records) < records.len() {
-            return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
+        let plan = keys::release_plan(&self.held, screen, &layout_fn(layout));
+        let records: Vec<keys::Record> = plan.iter().flat_map(|item| item.records.iter().cloned()).collect();
+        let accepted = if records.is_empty() { 0 } else { send(&records) };
+        let released = keys::apply_release_result(&mut self.held, &plan, accepted.min(records.len()));
+        if !self.held.is_empty() {
+            // Keep what Windows refused (UIPI, a secure desktop, or a layout
+            // that cannot build the key-up): Esc twice, a later post failure
+            // or Drop will try again. The caller logs the error.
+            return Err(format!(
+                "input: Windows did not accept the release; still held: {}",
+                self.held.names().join(", ")
+            ));
         }
-        Ok(names)
+        Ok(released)
     }
 }

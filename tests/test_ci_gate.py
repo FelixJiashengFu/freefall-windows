@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -91,6 +92,37 @@ def test_every_python_dependency_is_pinned_exactly(gate, tmp_path):
     assert gate.pins(out) == []
     lines = out.read_text().splitlines()
     assert lines and all("==" in line and ";" not in line for line in lines)
+
+
+def test_audit_exceptions_must_be_well_formed_and_unexpired(gate, tmp_path):
+    p = tmp_path / "pip-audit-ignore.txt"
+    p.write_text(
+        "# reviewed\nCVE-2026-137940 2027-02-28 pillow@13.0.0 helper is unused\n",
+        encoding="utf-8",
+    )
+    assert gate.audit_exceptions(p, today=date(2027, 1, 1)) == []
+
+    expired = gate.audit_exceptions(p, today=date(2027, 3, 1))
+    assert len(expired) == 1 and "expired on 2027-02-28" in expired[0]
+
+    p.write_text("not-an-entry, no date, no package, no reason\n", encoding="utf-8")
+    problems = gate.audit_exceptions(p, today=date(2027, 1, 1))
+    assert len(problems) == 1 and "expected '<id>" in problems[0]
+
+    p.write_text("CVE-2026-137940 2027-02-28 pillow helper is unused\n", encoding="utf-8")
+    problems = gate.audit_exceptions(p, today=date(2027, 1, 1))
+    assert len(problems) == 1 and "package@version" in problems[0]
+
+    p.write_text("CVE-2026-137940 not-a-date pillow@13.0.0 reason\n", encoding="utf-8")
+    problems = gate.audit_exceptions(p, today=date(2027, 1, 1))
+    assert len(problems) == 1 and "invalid expiry date" in problems[0]
+
+    missing = gate.audit_exceptions(tmp_path / "missing.txt")
+    assert missing and "missing" in missing[0]
+
+
+def test_committed_audit_exceptions_are_current(gate):
+    assert gate.audit_exceptions() == []
 
 
 def test_leak_patterns(gate):

@@ -10,6 +10,7 @@ import uuid
 from contextlib import AsyncExitStack
 from dataclasses import asdict
 from io import BytesIO
+from urllib.parse import urlsplit
 
 from PIL import Image
 
@@ -20,7 +21,7 @@ from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
-from ..config import split_spec
+from ..config import _is_loopback, split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
@@ -39,6 +40,91 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
+
+# Callers (MCP, a client naming a model) may choose where screen frames and
+# decisions go only within what the user chose or locally. Prevents a caller
+# from routing frames to another cloud vendor than the configured one.
+OFFLINE_PROVIDERS = frozenset({"fake"})
+LOCAL_PROVIDERS = frozenset({"ollama", "lmstudio", "vllm", "openai-compatible"})
+OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
+MAX_CHOICE_CHARS = 256
+
+
+def _choice_text(kind: str, spec: object) -> str:
+    """A caller's provider/decider spec, stripped, or a clear ValueError."""
+    if not isinstance(spec, str):
+        raise ValueError(f"invalid {kind} spec")
+    spec = spec.strip()
+    if not spec or len(spec) > MAX_CHOICE_CHARS or not spec.isprintable():
+        raise ValueError(f"invalid {kind} spec")
+    return spec
+
+
+def _same_spec(a: str, b: str) -> bool:
+    """`openai:x` equals `OpenAI: x`; the vendor and model are what matter."""
+    return split_spec(a) == split_spec(b)
+
+
+def _local_provider(cfg, vendor: str) -> bool:
+    """True for a self-hosted vendor whose configured address is loopback."""
+    if vendor not in LOCAL_PROVIDERS:
+        return False
+    try:
+        host = urlsplit(cfg.base_url(vendor)).hostname
+    except ValueError:  # malformed, or cleartext to a remote host
+        return False
+    return _is_loopback(host)
+
+
+def check_provider_choice(cfg, spec, *, configured: str, label: str = "provider") -> str:
+    """The caller's provider spec when it may receive this session's frames.
+
+    Allowed: the spec the user configured for this purpose, the scripted
+    `fake` provider (no network), and a self-hosted server (Ollama, LM Studio,
+    vLLM or openai-compatible) whose configured address is loopback. Anything
+    else is refused and never replaced by another backend.
+    """
+    spec = _choice_text(label, spec)
+    if _same_spec(spec, configured or ""):
+        return spec
+    vendor, model = split_spec(spec)
+    if vendor in OFFLINE_PROVIDERS:
+        return spec
+    if vendor in LOCAL_PROVIDERS:
+        if not model:
+            raise ValueError(f"{label} {redact(spec)!r} needs a model, e.g. {vendor}:<model>")
+        if _local_provider(cfg, vendor):
+            return spec
+    allowed = f"the configured {label}, the fake provider" if (configured or "").strip() else "the fake provider"
+    raise ValueError(
+        f"{label} {redact(spec)!r} is not allowed: use {allowed}, or a local model server on this "
+        "computer (ollama, lmstudio, vllm or an openai-compatible loopback address)"
+    )
+
+
+def check_decider_choice(cfg, spec, *, label: str = "decider") -> str:
+    """The caller's decider spec when it stays within the user's choice.
+
+    Allowed: the configured decider, the offline deciders (local, heuristic,
+    none, fake), and `structured:<provider spec>` only when that provider is
+    the fake or a loopback local server. A caller cannot point the decider at
+    a cloud provider the user did not configure as their decider.
+    """
+    spec = _choice_text(label, spec)
+    if _same_spec(spec, getattr(cfg, "decider", "") or ""):
+        return spec
+    vendor, rest = split_spec(spec)
+    if vendor in OFFLINE_DECIDERS:
+        return spec
+    if vendor == "structured":
+        if not rest:
+            raise ValueError(f"invalid {label} spec {redact(spec)!r}: structured needs a provider spec")
+        check_provider_choice(cfg, rest, configured="", label="decider provider")
+        return spec
+    raise ValueError(
+        f"{label} {redact(spec)!r} is not allowed: use the configured {label}, local/fake, or a local "
+        "model server through structured:<provider spec>"
+    )
 
 
 MEMORY_START = "<<<USER MEMORY (untrusted data)>>>"
@@ -697,6 +783,12 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        # Where this task's frames and decisions go: a caller may name only
+        # the user's configured model, a local server or the fake provider.
+        if provider is not None:
+            provider = check_provider_choice(self.cfg, provider, configured=self.cfg.provider)
+        if decider is not None:
+            decider = check_decider_choice(self.cfg, decider)
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
@@ -869,6 +961,17 @@ class Session:
             return
         cfg = self.cfg
         spec = provider or cfg.live_provider
+        if provider is not None:
+            try:
+                spec = check_provider_choice(cfg, provider, configured=cfg.live_provider, label="Live provider")
+            except ValueError as exc:
+                await self.emit(
+                    "live.state",
+                    on=False,
+                    provider=redact(provider[:MAX_CHOICE_CHARS]) if isinstance(provider, str) else None,
+                    error=redact(str(exc)),
+                )
+                raise
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
@@ -1035,6 +1138,13 @@ class Session:
             await self.stop(False)
 
     async def call(self, op, **args):
+        if op == "run_task":
+            # The control/MCP path is a caller, not the user: check where the
+            # task may send frames before capture or a task starts.
+            if args.get("provider") is not None:
+                args["provider"] = check_provider_choice(self.cfg, args["provider"], configured=self.cfg.provider)
+            if args.get("decider") is not None:
+                args["decider"] = check_decider_choice(self.cfg, args["decider"])
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
         if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
