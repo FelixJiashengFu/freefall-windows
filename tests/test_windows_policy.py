@@ -164,7 +164,7 @@ def test_windows_prompt_shows_doubled_backslashes_for_a_typed_path():
     example = re.search(r'type "C:[^"]*"', text)
     assert example, "the Windows prompt shows a typed path example"
     command = parse_line(example.group(0))
-    assert command is not None and command.args["text"] == r"C:\Users\me\notes.txt"
+    assert command is not None and command.args["text"] == r"C:\Users\runneradmin\notes.txt"
     assert "\n" not in command.args["text"] and "\t" not in command.args["text"]
     # The newline escape documented for type stays as it was.
     assert parse_line(r'type "one\ntwo"').args["text"] == "one\ntwo"
