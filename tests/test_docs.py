@@ -4,7 +4,9 @@ Offline: these tests only parse files in the repository. The site is published
 from main / docs on GitHub Pages at SITE_ORIGIN, so every canonical, Open Graph
 and Twitter URL, the JSON-LD url, the sitemap and the robots directive must use
 that exact origin. Removed upstream content and old marketing claims must not
-come back, and absolute URLs may only point at this project or known tool docs.
+come back, release messaging must point at GitHub Releases while keeping the
+desktop installer caveat, and absolute URLs may only point at this project or
+known tool docs.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 SITE_ORIGIN = "https://felixjiashengfu.github.io/freefall-windows/"
 REPO_URL = "https://github.com/FelixJiashengFu/freefall-windows"
+RELEASES_URL = f"{REPO_URL}/releases"
 PAGES = sorted(DOCS.rglob("*.html"))
 PUBLIC_PAGES = [page for page in PAGES if page.name != "404.html"]
 TEXT_SUFFIXES = {".html", ".txt", ".xml", ".css", ".svg"}
@@ -45,6 +48,12 @@ STALE_MARKETING_PHRASES = (
     "330,000+",
     "as of 15 dec 2026",
     "macos only",
+)
+STALE_RELEASE_CLAIMS = (
+    "no packaged release yet",
+    "no official prebuilt installer, msi download, tag or github release",
+    "no official prebuilt installer or release download yet",
+    "source-build only today",
 )
 SITEMAP_NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 ABSOLUTE_URL = re.compile(r"https?://[^\s\"'<>]+")
@@ -241,6 +250,15 @@ def test_llms_txt_names_the_project_site_and_repository() -> None:
     text = (DOCS / "llms.txt").read_text(encoding="utf-8")
     assert f"Website: {SITE_ORIGIN}" in text
     assert f"Repository: {REPO_URL}" in text
+
+
+def test_release_messaging_points_at_the_github_releases_page() -> None:
+    assert RELEASES_URL in (DOCS / "index.html").read_text(encoding="utf-8")
+    assert RELEASES_URL in (DOCS / "llms.txt").read_text(encoding="utf-8")
+    for path in _text_files():
+        body = path.read_text(encoding="utf-8").lower()
+        for phrase in STALE_RELEASE_CLAIMS:
+            assert phrase not in body, f"{path.relative_to(ROOT)} reintroduces the stale claim {phrase!r}"
 
 
 def test_absolute_urls_stay_inside_this_project_or_known_tool_sites() -> None:

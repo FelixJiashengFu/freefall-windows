@@ -125,6 +125,17 @@ def test_committed_audit_exceptions_are_current(gate):
     assert gate.audit_exceptions() == []
 
 
+def test_release_workflow_packages_and_attests_the_windows_client():
+    text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "  windows-client:" in text
+    assert "Freefall-windows-x64.exe" in text
+    assert "name: release-windows-client" in text
+    assert "needs: [dmg, appimage, windows-client, msi]" in text
+    # The release job must not be able to run without the Windows artifact.
+    assert "windows-client, msi]" in text
+    assert "cargo build --locked --release" in text
+
+
 def test_leak_patterns(gate):
     home = "/" + "Users/" + "someone/project"
     assert gate.MACHINE_PATH.search(home)

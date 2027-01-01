@@ -3,6 +3,7 @@
 # attestations. Never publishes: a maintainer reads the draft and publishes it.
 #   Freefall-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
 #   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
+#   Freefall-windows-x64.exe        release build of the native Windows client
 #   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (needs the
 #                                   FREEFALL_PY_URL and FREEFALL_PY_SHA256 repository variables)
 # The DMG is ad-hoc signed until the signing secrets exist in the `release`
@@ -137,6 +138,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows-client:
+    name: windows-client
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (pinned)
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --no-self-update
+      - name: Build the native Windows client (release, locked)
+        shell: pwsh
+        run: |
+          rustup run $env:RUST_TOOLCHAIN cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-windows
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item clients/target/release/freefall-windows.exe out/Freefall-windows-x64.exe
+      - name: Smoke the packaged client
+        shell: pwsh
+        run: |
+          $windows = .\out\Freefall-windows-x64.exe --list-windows
+          if ($LASTEXITCODE -ne 0) { throw "freefall-windows.exe --list-windows failed" }
+          if (-not $windows) { throw "freefall-windows.exe returned no window list" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-windows-client
+          path: out/Freefall-windows-x64.exe
+          if-no-files-found: error
+          retention-days: 7
+
   msi:
     name: msi
     runs-on: windows-latest
@@ -172,7 +204,7 @@ jobs:
 
   release:
     name: draft-release
-    needs: [dmg, appimage, msi]
+    needs: [dmg, appimage, windows-client, msi]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20

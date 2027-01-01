@@ -1,10 +1,10 @@
 # Freefall for Windows
 
-**Freefall for Windows** 是开源语音 + 屏幕 AI 助手，基于 MIT 协议的 Freefall 项目适配 Windows 10/11。它由 Python Brain、PySide6 Windows 桌面伴侣应用和原生 Rust Windows 客户端组成。**当前仅支持从源码构建，尚无官方预构建安装包、标签或 GitHub Release。**
+**Freefall for Windows** 是开源语音 + 屏幕 AI 助手，基于 MIT 协议的 Freefall 项目适配 Windows 10/11。它由 Python Brain、PySide6 Windows 桌面伴侣应用和原生 Rust Windows 客户端组成。**桌面应用与 Brain 仍需从源码构建；带标签的 GitHub Releases 提供预构建的原生 Windows 客户端（`Freefall-windows-x64.exe`），但暂不提供 Windows MSI/桌面安装包。**
 
-**Freefall for Windows** is an open-source voice-and-screen computer-use agent for Windows 10/11, adapted from the MIT-licensed Freefall project. It combines a Python brain, a PySide6 Windows desktop companion, and a native Rust Windows client. **It is source-build only today: no official prebuilt installer, tag or GitHub Release is published.**
+**Freefall for Windows** is an open-source voice-and-screen computer-use agent for Windows 10/11, adapted from the MIT-licensed Freefall project. It combines a Python brain, a PySide6 Windows desktop companion, and a native Rust Windows client. **The desktop app and brain still build from source; tagged GitHub Releases include the prebuilt native Windows client (`Freefall-windows-x64.exe`), but no Windows MSI/desktop installer is published yet.**
 
-[文档 / Docs](https://felixjiashengfu.github.io/freefall-windows/) · [文档源文件 / Docs source](docs/index.html) · [安全政策 / Security](SECURITY.md) · [贡献 / Contributing](CONTRIBUTING.md) · [License](LICENSE)
+[文档 / Docs](https://felixjiashengfu.github.io/freefall-windows/) · [Releases](https://github.com/FelixJiashengFu/freefall-windows/releases) · [文档源文件 / Docs source](docs/index.html) · [安全政策 / Security](SECURITY.md) · [贡献 / Contributing](CONTRIBUTING.md) · [License](LICENSE)
 
 <a href="https://github.com/FelixJiashengFu/freefall-windows#start-of-content" title="打开仓库后，点击右上角的 Star"><img src=".github/star-zh.svg" width="182" height="36" alt="在 GitHub 点星 · freefall-windows"></a>
 
@@ -12,9 +12,13 @@
 
 ## 当前状态 / Status
 
-- **仅源码构建 / Source build only.** 没有官方安装包、MSI 下载或 Release；`clients/windows/packaging/build-msi.ps1` 是未来的打包脚本，当前不是下载入口。 / There is no official installer, MSI download, or Release yet; the MSI packaging script is future scaffolding, not a supported download.
+- **发布版本 / Releases.** 带标签的 GitHub Releases 提供预构建的原生 Windows 客户端（`Freefall-windows-x64.exe`）、macOS DMG、Linux AppImage、校验和与 SBOM；桌面应用和 Brain 仍需按下方步骤从源码安装。MSI/桌面安装包尚未发布；[`clients/windows/packaging/build-msi.ps1`](clients/windows/packaging/build-msi.ps1) 是未来的打包脚本，不是当前下载入口。 / Tagged GitHub Releases include the prebuilt native Windows client (`Freefall-windows-x64.exe`), a macOS DMG, a Linux AppImage, checksums and an SBOM; the desktop app and brain still install from source below. No MSI/desktop installer is published yet; [`clients/windows/packaging/build-msi.ps1`](clients/windows/packaging/build-msi.ps1) is future packaging, not a current download.
 - Windows 桌面应用与原生客户端仍在开发中。CI 在 Windows runner 上运行 Python/桌面测试、Rust 客户端测试，以及桌面端到端测试（屏幕采集、UI Automation、钩子）。 / The desktop app and native client are under active development. CI runs the Python/desktop tests, Rust client tests and the Windows end-to-end suite on a Windows runner.
 - Windows 上有些 Python 测试因断言 POSIX 文件权限或 macOS 快捷键而被跳过，见 `tests/conftest.py`；原生客户端有独立的 Windows 端到端测试。 / Some Python tests are skipped on Windows where they assert POSIX file modes or macOS shortcuts (`tests/conftest.py`); the native client has its own Windows end-to-end suite.
+
+## 下载发布版本 / Download a release
+
+[GitHub Releases](https://github.com/FelixJiashengFu/freefall-windows/releases) 提供 `Freefall-windows-x64.exe`（原生 Windows 客户端）、macOS DMG、Linux AppImage、`SHA256SUMS` 与 SPDX SBOM；源码压缩包由 GitHub 自动附带。原生客户端仍需要一个正在运行的 Brain（桌面应用会自动启动，或按下面步骤从源码安装/启动 `freefall serve`），且该 Windows 可执行文件尚未代码签名，首次运行可能出现 SmartScreen 提示。要获得完整桌面伴侣与 Voice/Guide 体验，请按下一节从源码安装。 / GitHub Releases provide `Freefall-windows-x64.exe` (the native Windows client), a macOS DMG, a Linux AppImage, `SHA256SUMS` and an SPDX SBOM; GitHub also attaches source archives automatically. The native client still needs a running brain (the desktop app starts one, or run `freefall serve` after the source install below), and the Windows executable is unsigned, so SmartScreen may warn on first launch. For the full desktop companion and Voice/Guide experience, install from source as described next.
 
 ## 快速开始 / Quick start
 

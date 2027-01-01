@@ -8,11 +8,14 @@ Documentation source: docs/index.html
 License: MIT (see LICENSE in the repository)
 
 ## Status
-- Source build only. No official prebuilt installer, MSI download, tag or GitHub Release is published at this time.
+- Tagged GitHub Releases include the prebuilt native Windows client (`Freefall-windows-x64.exe`), macOS DMG, Linux AppImage, checksums and an SBOM. The desktop app and brain still build from source; no Windows MSI/desktop installer is published yet.
 - Windows 10/11 (64-bit). The source build needs Python 3.11+ or uv, Git, and a Rust toolchain with the Visual Studio C++ Build Tools (MSVC).
 - The desktop app and the native Windows client are under active development.
 
 ## Quick start (PowerShell)
+Download the native Windows client: https://github.com/FelixJiashengFu/freefall-windows/releases
+
+For the full desktop app, build from source:
 git clone https://github.com/FelixJiashengFu/freefall-windows.git
 cd freefall-windows
 powershell -ExecutionPolicy Bypass -File .\scripts\install-windows.ps1 -CreateShortcut
@@ -60,6 +63,7 @@ Rust tests: $env:FREEFALL_PYTHON = "$PWD\.venv\Scripts\python.exe"; cargo test -
 
 ## Links
 - Website: https://felixjiashengfu.github.io/freefall-windows/
+- Releases: https://github.com/FelixJiashengFu/freefall-windows/releases
 - README: https://github.com/FelixJiashengFu/freefall-windows/blob/main/README.md
 - Security: https://github.com/FelixJiashengFu/freefall-windows/blob/main/SECURITY.md
 - Contributing: https://github.com/FelixJiashengFu/freefall-windows/blob/main/CONTRIBUTING.md
