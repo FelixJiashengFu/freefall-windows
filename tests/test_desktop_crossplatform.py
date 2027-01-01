@@ -545,6 +545,7 @@ def test_desktop_dialogs_bridge_brain_and_controller_lifecycle(tmp_path, monkeyp
 
 
 def test_effective_stt_for_demo_and_local_providers(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
     from freefall.desktop import brain_manager, secrets, settings
 
     # Demo and local planners must not make voice ask for an OpenAI key.
