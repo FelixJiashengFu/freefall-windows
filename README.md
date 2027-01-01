@@ -4,6 +4,8 @@
 
 **Freefall for Windows** adapts the open-source voice + screen agent [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall) (MIT License) into a complete Windows 10/11 desktop companion application backed by the native Rust `freefall-windows` client (`Windows.Graphics.Capture`, UI Automation, `ShellExecuteW` launcher, and low-level emergency-stop hooks) plus a click-through transparent screen overlay.
 
+<a href="https://github.com/FelixJiashengFu/freefall-windows#start-of-content" title="打开仓库后，点击右上角的 Star"><img src=".github/star-zh.svg" width="182" height="36" alt="在 GitHub 点星 · freefall-windows"></a>
+
 ---
 
 ## 核心特性 / Features

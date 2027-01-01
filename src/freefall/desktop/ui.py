@@ -360,6 +360,14 @@ class SettingsDialog(QtWidgets.QDialog):
         save_btn.setObjectName("PrimaryBtn")
         cancel_btn.clicked.connect(self.reject)
         save_btn.clicked.connect(self._save)
+        star_btn = QtWidgets.QPushButton(tr(self._lang, "star_project"))
+        star_btn.setAutoDefault(False)
+        star_btn.clicked.connect(
+            lambda: QtGui.QDesktopServices.openUrl(
+                QtCore.QUrl("https://github.com/FelixJiashengFu/freefall-windows")
+            )
+        )
+        btns.addWidget(star_btn)
         btns.addStretch(1)
         btns.addWidget(cancel_btn)
         btns.addWidget(save_btn)
