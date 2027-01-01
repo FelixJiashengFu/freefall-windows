@@ -43,6 +43,14 @@ are pinned and checksum-verified into `.tools/` by `scripts/ci/tools.sh`
 install 1.98.1 --component clippy,rustfmt` and `rustup target add
 x86_64-pc-windows-msvc --toolchain 1.98.1`).
 
+Dependency-audit exceptions are deliberately narrow and time-limited. Every
+line in `scripts/ci/pip-audit-ignore.txt` names the advisory, a package
+version, a reason and an expiry date; `make ci-deps` rejects malformed or
+expired lines and passes the IDs to pip-audit. Remove an exception as soon as
+a fixed release exists, and do not extend one without re-checking the affected
+code path. Rust advisory exceptions live in `clients/deny.toml` with their
+reasons and the same rule: no permanent ignores.
+
 Workflow policy (checked by `make ci-workflows`): no `pull_request_target`,
 every action pinned by full commit SHA, a read-only token by default, a
 timeout on every job, no `continue-on-error`. A test that cannot pass on
