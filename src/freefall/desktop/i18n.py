@@ -68,6 +68,7 @@ STRINGS: dict[str, dict[str, str]] = {
         ),
         "onboarding_demo": "先用离线 Demo 体验（无需 Key）",
         "onboarding_config": "去配置模型与 API Key",
+        "run_onboarding": "重新显示欢迎与隐私引导",
         "settings_title": "Freefall 设置",
         "tab_models": "模型与语音",
         "tab_keys": "API 密钥 (DPAPI)",
@@ -77,6 +78,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "lbl_custom_provider": "或自定义 spec:",
         "lbl_decider": "安全判断模型 (Decider):",
         "lbl_stt": "语音识别 (STT):",
+        "stt_scripted_hint": (
+            "当前为本地/演示 Provider：语音将改用脚本转写（{stt}，不联网、不会真正识别内容）。"
+            "要使用真实语音识别，请在 STT 栏填写其他规格。"
+        ),
         "lbl_stt_lang": "语音语言:",
         "lbl_ollama": "Ollama URL:",
         "lbl_lmstudio": "LM Studio URL:",
@@ -97,6 +102,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "log_overlay_cleared": "已清除屏幕标注。",
         "log_mic_err": "麦克风不可用: {err}",
         "log_hotkey_failed": "全局热键 {hotkey} 注册失败（可能被其他程序占用），可在设置中更换。",
+        "log_hotkey_kept": "全局热键 {hotkey} 注册失败（可能被其他程序占用），继续使用 {old}。",
         "log_keys_restarted": "检测到密钥或本地模型地址已更新，正在重启 Brain…",
         "log_keystore_corrupt": "现有 DPAPI 密钥文件无法解密（已备份为 .corrupt，不会直接覆盖）。",
         "invalid_url": "本地模型 URL 必须以 http:// 或 https:// 开头。",
@@ -168,6 +174,7 @@ STRINGS: dict[str, dict[str, str]] = {
         ),
         "onboarding_demo": "Start Offline Demo (No Key)",
         "onboarding_config": "Configure Model & API Key",
+        "run_onboarding": "Show Welcome & Privacy Onboarding Again",
         "settings_title": "Freefall Settings",
         "tab_models": "Model & Voice",
         "tab_keys": "API Keys (DPAPI)",
@@ -177,6 +184,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "lbl_custom_provider": "Or custom spec:",
         "lbl_decider": "Safety Decider:",
         "lbl_stt": "Speech-to-Text (STT):",
+        "stt_scripted_hint": (
+            "Local/Demo provider selected: voice uses scripted STT ({stt}, no network, no real transcription). "
+            "Enter another STT spec for real speech recognition."
+        ),
         "lbl_stt_lang": "Spoken Language:",
         "lbl_ollama": "Ollama URL:",
         "lbl_lmstudio": "LM Studio URL:",
@@ -197,6 +208,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "log_overlay_cleared": "Overlay cleared.",
         "log_mic_err": "Microphone unavailable: {err}",
         "log_hotkey_failed": "Could not register global hotkey {hotkey} (may be in use by another app). Change it in Settings.",
+        "log_hotkey_kept": ("Could not register global hotkey {hotkey} (may be in use by another app); keeping {old}."),
         "log_keys_restarted": "API keys or local endpoint changed; restarting Brain…",
         "log_keystore_corrupt": "Existing DPAPI keystore could not be decrypted (backed up as .corrupt before overwrite).",
         "invalid_url": "Local endpoint URL must start with http:// or https://.",

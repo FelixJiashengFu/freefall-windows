@@ -10,7 +10,14 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .i18n import tr
 from .secrets import VENDOR_ENV, KeyStore
-from .settings import VALID_HOTKEYS, DesktopSettings, PROVIDER_PRESETS, is_valid_http_url
+from .settings import (
+    DEFAULT_STT,
+    VALID_HOTKEYS,
+    DesktopSettings,
+    PROVIDER_PRESETS,
+    effective_stt,
+    is_valid_http_url,
+)
 
 APP_STYLESHEET = """
 QWidget {
@@ -251,6 +258,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def __init__(self, settings: DesktopSettings, keystore: KeyStore, parent=None):
         super().__init__(parent)
+        self.show_onboarding = False
         self._settings = settings
         self._keystore = keystore
         self._lang = settings.language
@@ -292,6 +300,12 @@ class SettingsDialog(QtWidgets.QDialog):
         f1.addRow(tr(self._lang, "lbl_custom_provider"), self._provider_custom)
         f1.addRow(tr(self._lang, "lbl_decider"), self._decider_edit)
         f1.addRow(tr(self._lang, "lbl_stt"), self._stt_edit)
+        self._stt_hint = QtWidgets.QLabel()
+        self._stt_hint.setWordWrap(True)
+        self._stt_hint.setStyleSheet("color: #fbbf24; font-size: 11px;")
+        f1.addRow("", self._stt_hint)
+        self._stt_edit.textChanged.connect(self._refresh_stt_hint)
+        self._provider_custom.textChanged.connect(self._refresh_stt_hint)
         f1.addRow(tr(self._lang, "lbl_stt_lang"), self._stt_lang)
         f1.addRow(tr(self._lang, "lbl_ollama"), self._ollama_url)
         f1.addRow(tr(self._lang, "lbl_lmstudio"), self._lmstudio_url)
@@ -337,9 +351,13 @@ class SettingsDialog(QtWidgets.QDialog):
         self._port_spin.setValue(settings.port)
         self._top_chk = QtWidgets.QCheckBox(tr(self._lang, "lbl_top"))
         self._top_chk.setChecked(settings.always_on_top)
+        self._run_onboarding_btn = QtWidgets.QPushButton(tr(self._lang, "run_onboarding"))
+        self._run_onboarding_btn.setAutoDefault(False)
+        self._run_onboarding_btn.clicked.connect(self._request_onboarding)
         f3.addRow(tr(self._lang, "lbl_hotkey"), self._hotkey_combo)
         f3.addRow(tr(self._lang, "lbl_port"), self._port_spin)
         f3.addRow("", self._top_chk)
+        f3.addRow("", self._run_onboarding_btn)
         tabs.addTab(t_gen, tr(self._lang, "tab_general"))
 
         # Tab 4: Doctor
@@ -370,6 +388,18 @@ class SettingsDialog(QtWidgets.QDialog):
         btns.addWidget(cancel_btn)
         btns.addWidget(save_btn)
         root.addLayout(btns)
+        self._refresh_stt_hint()
+
+    def _refresh_stt_hint(self) -> None:
+        provider = self._provider_custom.text().strip() or str(self._provider_combo.currentData() or "")
+        stt = self._stt_edit.text().strip() or DEFAULT_STT
+        scripted = effective_stt(provider, stt) != stt
+        self._stt_hint.setText(tr(self._lang, "stt_scripted_hint", stt="fake:") if scripted else "")
+        self._stt_hint.setVisible(scripted)
+
+    def _request_onboarding(self) -> None:
+        self.show_onboarding = True
+        self.accept()
 
     def _run_doctor(self) -> None:
         if self._doctor_running:
@@ -416,7 +446,7 @@ class SettingsDialog(QtWidgets.QDialog):
         if spec:
             self._settings.provider = spec
         self._settings.decider = self._decider_edit.text().strip() or "local"
-        self._settings.stt = self._stt_edit.text().strip() or "openai:gpt-4o-mini-transcribe"
+        self._settings.stt = self._stt_edit.text().strip() or DEFAULT_STT
         self._settings.stt_language = str(self._stt_lang.currentData() or "")
         self._settings.ollama_base_url = ollama
         self._settings.lmstudio_base_url = lmstudio

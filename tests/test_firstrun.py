@@ -192,6 +192,9 @@ def test_serve_parser_accepts_provider_flags():
 
 def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
     async def fake_serve(*args, **kwargs):
+        callback = kwargs.get("on_listening")
+        if callback is not None:
+            callback()
         return None
 
     monkeypatch.setattr("freefall.server.serve", fake_serve)
@@ -319,7 +322,98 @@ def test_serve_explains_a_busy_port_on_any_platform(monkeypatch, capsys):
 
     monkeypatch.setattr(server, "serve", busy)
     assert main(["serve", "--port", "8799", "--provider", "fake:demo"]) == 2
-    assert "port 8799 is already in use" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "port 8799 is already in use" in captured.err
+    assert "brain listening on" not in captured.out
+
+
+def test_serve_on_a_real_busy_port_never_announces_ready(monkeypatch, capsys):
+    import socket
+
+    monkeypatch.delenv("FREEFALL_EXIT_WITH_APP", raising=False)
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen(1)
+    port = busy.getsockname()[1]
+    try:
+        code = main(
+            ["serve", "--host", "127.0.0.1", "--port", str(port), "--provider", "fake:demo", "--decider", "local"]
+        )
+    finally:
+        busy.close()
+    captured = capsys.readouterr()
+    assert code == 2
+    assert f"port {port} is already in use" in captured.err
+    assert "brain listening on" not in captured.out
+    assert "brain listening on" not in captured.err
+
+
+def test_serve_announces_after_listen_and_control_are_up(monkeypatch, tmp_path):
+    import types
+
+    import freefall.server as server
+
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def fake_listen(*args, **kwargs):
+        events.append("listen")
+        yield object()
+
+    class _Control:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def fake_windows_control(*args, **kwargs):
+        events.append("control")
+        return _Control()
+
+    monkeypatch.setattr(server, "listen", fake_listen)
+    monkeypatch.setattr(server, "socket_path", lambda port: tmp_path / "control.sock")
+    monkeypatch.setattr(server, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(server, "_start_windows_control", fake_windows_control)
+
+    async def run():
+        announced = asyncio.Event()
+
+        def on_listening():
+            events.append("ready")
+            announced.set()
+
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config(), on_listening=on_listening))
+        try:
+            await asyncio.wait_for(announced.wait(), 5)
+            assert events == ["listen", "control", "ready"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_serve_announces_nothing_when_the_windows_control_channel_fails(monkeypatch, tmp_path):
+    import types
+
+    import freefall.server as server
+
+    @asynccontextmanager
+    async def fake_listen(*args, **kwargs):
+        yield object()
+
+    async def broken_control(*args, **kwargs):
+        raise OSError("control channel could not start")
+
+    announced: list[int] = []
+    monkeypatch.setattr(server, "listen", fake_listen)
+    monkeypatch.setattr(server, "socket_path", lambda port: tmp_path / "control.json")
+    monkeypatch.setattr(server, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(server, "_start_windows_control", broken_control)
+    with pytest.raises(OSError, match="control channel could not start"):
+        asyncio.run(server.serve("127.0.0.1", 0, Config(), on_listening=lambda: announced.append(1)))
+    assert announced == []
 
 
 def test_cli_refuses_live_with_scripted_model(capsys):

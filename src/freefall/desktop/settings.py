@@ -16,6 +16,11 @@ from .secrets import app_data_dir
 log = logging.getLogger(__name__)
 
 VALID_HOTKEYS = ("Ctrl+Alt+Space", "Alt+Space", "F9", "Ctrl+Shift+Space")
+DEFAULT_STT = "openai:gpt-4o-mini-transcribe"
+# Demo and local planners need no cloud key. When the STT setting is still the
+# untouched cloud default, the brain uses scripted STT so voice does not fail
+# asking for an OpenAI key.
+SCRIPTED_VOICE_VENDORS = frozenset({"fake", "ollama", "lmstudio"})
 
 PROVIDER_PRESETS: list[tuple[str, str]] = [
     ("fake:demo", "Demo (离线演示 / No API Key)"),
@@ -38,6 +43,19 @@ def is_valid_http_url(url: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
+def effective_stt(provider: str, stt: str) -> str:
+    """The STT spec the brain should use for the chosen provider.
+
+    A local or demo planner with the default OpenAI transcription would make
+    push-to-talk fail with "no API key for STT openai". Replace that default
+    with scripted STT; an STT the user explicitly chose is always kept.
+    """
+    vendor = (provider or "").partition(":")[0].strip().lower()
+    if (stt or "").strip() == DEFAULT_STT and vendor in SCRIPTED_VOICE_VENDORS:
+        return "fake:"
+    return stt
+
+
 def default_language() -> str:
     loc = (locale.getlocale()[0] or "").lower()
     return "zh" if "zh" in loc or "chinese" in loc else "en"
@@ -52,7 +70,7 @@ class DesktopSettings:
     language: str = "zh"
     provider: str = "fake:demo"
     decider: str = "local"
-    stt: str = "openai:gpt-4o-mini-transcribe"
+    stt: str = DEFAULT_STT
     stt_language: str = ""
     ollama_base_url: str = "http://127.0.0.1:11434/v1"
     lmstudio_base_url: str = "http://127.0.0.1:1234/v1"

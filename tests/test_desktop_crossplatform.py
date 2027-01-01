@@ -422,6 +422,8 @@ def test_desktop_dialogs_bridge_brain_and_controller_lifecycle(tmp_path, monkeyp
     )
     assert ready_urls == ["ws://127.0.0.1:8765/v1/session"]
     assert "sk-1234567890abcdef1234567890" not in bm._log_path.read_text(encoding="utf-8")
+    assert len(fails) == 1 and "after it was ready" in fails[0]
+    fails.clear()
     bm._ready_emitted = False
     bm._watch_output(_BrainProc(b"error: bad config\n", code=2), "ws://127.0.0.1:8765/v1/session")
     assert fails == ["error: bad config"]
@@ -540,3 +542,402 @@ def test_desktop_dialogs_bridge_brain_and_controller_lifecycle(tmp_path, monkeyp
     ctrl.shutdown()
     assert ctrl._shut_down is True
     qapp.processEvents(QtCore.QEventLoop.ProcessEventsFlag.AllEvents, 10)
+
+
+def test_effective_stt_for_demo_and_local_providers(tmp_path, monkeypatch):
+    from freefall.desktop import brain_manager, secrets, settings
+
+    # Demo and local planners must not make voice ask for an OpenAI key.
+    assert settings.effective_stt("fake:demo", settings.DEFAULT_STT) == "fake:"
+    assert settings.effective_stt("fake:scripted", settings.DEFAULT_STT) == "fake:"
+    assert settings.effective_stt("ollama:qwen2.5vl:7b", settings.DEFAULT_STT) == "fake:"
+    assert settings.effective_stt("lmstudio:local-model", settings.DEFAULT_STT) == "fake:"
+    # Cloud planners keep the cloud default; an explicit STT is never overridden.
+    assert settings.effective_stt("openai:gpt-5.4", settings.DEFAULT_STT) == settings.DEFAULT_STT
+    assert (
+        settings.effective_stt("openrouter:anthropic/claude-sonnet-4.6", settings.DEFAULT_STT) == settings.DEFAULT_STT
+    )
+    assert settings.effective_stt("ollama:qwen2.5vl:7b", "whisper-local") == "whisper-local"
+    assert settings.effective_stt("fake:demo", "deepseek:asr") == "deepseek:asr"
+
+    # The brain command line carries the effective STT spec.
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    bm = brain_manager.BrainManager(secrets.KeyStore(tmp_path / "keys.dpapi"))
+    commands: list[list[str]] = []
+
+    class _FakeProc:
+        def __init__(self) -> None:
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(cmd, **kwargs):
+        commands.append(list(cmd))
+        return _FakeProc()
+
+    monkeypatch.setattr(brain_manager.subprocess, "Popen", fake_popen)
+    local = settings.DesktopSettings(provider="ollama:qwen2.5vl:7b")
+    bm.start(local)
+    assert commands[-1][commands[-1].index("--stt") + 1] == "fake:"
+    bm.stop()
+
+    local.provider = "openai:gpt-5.4"
+    bm.start(local)
+    assert commands[-1][commands[-1].index("--stt") + 1] == settings.DEFAULT_STT
+    bm.stop()
+
+
+def test_settings_dialog_stt_hint_and_onboarding_entry(tmp_path):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6 import QtWidgets
+
+    from freefall.desktop import secrets, settings, ui
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["pytest"])
+    s = settings.DesktopSettings(language="en", provider="fake:demo")
+    ks = secrets.KeyStore(tmp_path / "keys.dpapi")
+    dlg = ui.SettingsDialog(s, ks)
+    assert dlg._stt_hint.isVisibleTo(dlg)
+    assert "fake:" in dlg._stt_hint.text()
+    dlg._provider_custom.setText("openai:gpt-5.4")
+    assert not dlg._stt_hint.isVisibleTo(dlg)
+    dlg._provider_custom.setText("lmstudio:local-model")
+    assert dlg._stt_hint.isVisibleTo(dlg)
+    dlg._stt_edit.setText("whisper-local")
+    assert not dlg._stt_hint.isVisibleTo(dlg)
+    dlg.close()
+
+    dlg = ui.SettingsDialog(s, ks)
+    assert dlg.show_onboarding is False
+    dlg._run_onboarding_btn.click()
+    assert dlg.show_onboarding is True
+    assert dlg.result() == QtWidgets.QDialog.DialogCode.Accepted
+    dlg.close()
+    app.processEvents()
+
+
+def test_onboarding_close_requires_explicit_accept_or_saved_settings(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6 import QtWidgets
+
+    from freefall.desktop import app as desktop_app
+    from freefall.desktop import secrets, settings as desktop_settings
+
+    qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["pytest"])
+    saved: list[object] = []
+    monkeypatch.setattr(desktop_app, "save_settings", lambda s: saved.append(s))
+    monkeypatch.setattr(desktop_app, "list_visible_windows", lambda *a, **k: [])
+    monkeypatch.setattr(desktop_app.BrainManager, "start", lambda self, _s: None)
+    monkeypatch.setattr(desktop_app.BrainManager, "stop", lambda self: None)
+    monkeypatch.setattr(desktop_app.ClientBridge, "start_session", lambda self, **kw: True)
+    monkeypatch.setattr(desktop_app.ClientBridge, "stop_session", lambda self: None)
+
+    def rejected(_dlg):
+        return QtWidgets.QDialog.DialogCode.Rejected
+
+    def accepted(_dlg):
+        return QtWidgets.QDialog.DialogCode.Accepted
+
+    def controller(onboarding_exec) -> tuple:
+        s = desktop_settings.DesktopSettings(language="en", provider="fake:demo")
+        ks = secrets.KeyStore(tmp_path / "keys.dpapi")
+        monkeypatch.setattr(desktop_app.OnboardingDialog, "exec", onboarding_exec)
+        return desktop_app.DesktopController(qapp, settings=s, keystore=ks, skip_onboarding=False), s
+
+    # 1. X / Esc / Rejected: onboarding stays pending and nothing is persisted.
+    ctrl, s = controller(rejected)
+    assert s.onboarding_done is False
+    assert saved == []
+    ctrl.shutdown()
+
+    # 2. Explicit Demo (Accepted) completes onboarding.
+    ctrl, s = controller(accepted)
+    assert s.onboarding_done is True
+    assert len(saved) == 1
+    ctrl.shutdown()
+
+    # 3. Saving settings completes a previously dismissed onboarding.
+    ctrl, s = controller(rejected)
+    base = len(saved)
+    monkeypatch.setattr(desktop_app.SettingsDialog, "exec", accepted)
+    ctrl._open_settings()
+    assert s.onboarding_done is True
+    assert len(saved) == base + 1
+    ctrl.shutdown()
+
+    # 4. The Settings entry reopens onboarding and only an explicit accept completes it.
+    ctrl, s = controller(rejected)
+    base = len(saved)
+    shown: list[int] = []
+
+    def accept_reopened(_dlg):
+        shown.append(1)
+        return QtWidgets.QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(desktop_app.OnboardingDialog, "exec", accept_reopened)
+
+    def show_onboarding_from_settings(dlg_self):
+        dlg_self._request_onboarding()
+        return dlg_self.result()
+
+    monkeypatch.setattr(desktop_app.SettingsDialog, "exec", show_onboarding_from_settings)
+    ctrl._open_settings()
+    assert shown == [1]
+    assert s.onboarding_done is True
+    assert len(saved) == base + 1
+    ctrl.shutdown()
+    qapp.processEvents()
+
+
+def test_hotkey_failure_keeps_old_and_pin_toggle_does_not_reregister(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import types
+
+    from PySide6 import QtWidgets
+
+    from freefall.desktop import app as desktop_app
+    from freefall.desktop import secrets, settings as desktop_settings
+
+    qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["pytest"])
+    monkeypatch.setattr(desktop_app, "save_settings", lambda s: None)
+    monkeypatch.setattr(desktop_app, "list_visible_windows", lambda *a, **k: [])
+    monkeypatch.setattr(desktop_app.BrainManager, "start", lambda self, _s: None)
+    monkeypatch.setattr(desktop_app.BrainManager, "stop", lambda self: None)
+    monkeypatch.setattr(desktop_app.ClientBridge, "start_session", lambda self, **kw: True)
+    monkeypatch.setattr(desktop_app.ClientBridge, "stop_session", lambda self: None)
+    s = desktop_settings.DesktopSettings(language="en", provider="fake:demo", onboarding_done=True)
+    ctrl = desktop_app.DesktopController(
+        qapp, settings=s, keystore=secrets.KeyStore(tmp_path / "keys.dpapi"), skip_onboarding=True
+    )
+    old = s.hotkey
+    calls: list[str] = []
+    monkeypatch.setattr(ctrl.hotkey, "register", lambda spec: calls.append(spec) or False)
+    monkeypatch.setattr(desktop_app, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(desktop_app.GlobalHotkeyFilter, "registered_spec", property(lambda self: old))
+    s.hotkey = "F9"
+    assert ctrl._register_hotkey() is False
+    assert s.hotkey == old
+    assert calls == ["F9"]
+    last = ctrl.window._timeline.item(ctrl.window._timeline.count() - 1).text()
+    assert "F9" in last and old in last
+
+    # Toggling always-on-top must not touch the hotkey registration.
+    before = list(calls)
+    ctrl._toggle_topmost(False)
+    assert calls == before
+    ctrl.shutdown()
+    qapp.processEvents()
+
+
+def test_hotkey_registration_keeps_old_slot_and_releases_hold(monkeypatch):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import types
+
+    from PySide6 import QtWidgets
+
+    from freefall.desktop import hotkey as hotkey_module
+
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication(["pytest"])
+
+    class _Widget:
+        def winId(self):
+            return 0x1234
+
+    class _User32:
+        def __init__(self):
+            self.registered: dict[int, tuple[int, int]] = {}
+            self.fail = False
+            self.registers = 0
+            self.unregisters = 0
+
+        def RegisterHotKey(self, hwnd, hid, mods, vk):
+            self.registers += 1
+            if self.fail:
+                return 0
+            self.registered[hid] = (mods, vk)
+            return 1
+
+        def UnregisterHotKey(self, hwnd, hid):
+            self.unregisters += 1
+            self.registered.pop(hid, None)
+            return 1
+
+    user32 = _User32()
+    monkeypatch.setattr(hotkey_module, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(hotkey_module.ctypes, "windll", types.SimpleNamespace(user32=user32), raising=False)
+    pressed: list[str] = []
+    released: list[str] = []
+    hk = hotkey_module.GlobalHotkeyFilter(
+        lambda: pressed.append("press"), lambda: released.append("release"), _Widget()
+    )
+    assert hk.registered_spec is None
+    assert hk.register("Ctrl+Alt+Space") is True
+    first_id = hk._current_id
+    assert hk.registered_spec == "Ctrl+Alt+Space"
+    expected_mods = hotkey_module.MOD_CONTROL | hotkey_module.MOD_ALT | hotkey_module.MOD_NOREPEAT
+    assert user32.registered[first_id] == (expected_mods, hotkey_module.VK_SPACE)
+
+    # A failed switch leaves the working registration and reported spec untouched.
+    user32.fail = True
+    assert hk.register("F9") is False
+    assert hk.registered_spec == "Ctrl+Alt+Space"
+    assert set(user32.registered) == {first_id}
+    assert user32.unregisters == 0
+    user32.fail = False
+
+    # A successful switch only then frees the old slot.
+    assert hk.register("F9") is True
+    assert hk.registered_spec == "F9"
+    assert set(user32.registered) == {hk._current_id}
+    assert hk._current_id != first_id
+    assert user32.unregisters == 1
+
+    # Invalid specs and re-selecting the active spec are safe no-ops.
+    assert hk.register("Win+Z") is False
+    assert hk.registered_spec == "F9"
+    before = (user32.registers, user32.unregisters)
+    assert hk.register("F9") is True
+    assert (user32.registers, user32.unregisters) == before
+    assert set(user32.registered) == {hk._current_id}
+
+    # Unregistering mid-hold must first end the hold (stop the recording).
+    hk._holding = True
+    hk.unregister()
+    assert released == ["release"]
+    assert hk.registered_spec is None
+    assert user32.registered == {}
+    assert pressed == []
+
+
+def test_brain_manager_post_ready_exit_fails_and_stop_is_quiet(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    from freefall.desktop import brain_manager, secrets
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    bm = brain_manager.BrainManager(secrets.KeyStore(tmp_path / "keys.dpapi"))
+    bm._log_path = tmp_path / "brain_post_ready.log"
+
+    class _Proc:
+        def __init__(self, data: bytes, code: int):
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(data)
+            self._code = code
+
+        def wait(self, timeout=None):
+            return self._code
+
+    ready_urls: list[str] = []
+    fails: list[str] = []
+    bm.ready.connect(ready_urls.append)
+    bm.failed.connect(fails.append)
+    url = "ws://127.0.0.1:8765/v1/session"
+
+    # A brain that was ready and then dies must surface a failure with code/error.
+    bm._watch_output(
+        _Proc(b"brain listening on ws://127.0.0.1:8765/v1/session\nnoise\nerror: brain crashed\n", 1),
+        url,
+    )
+    assert ready_urls == [url]
+    assert len(fails) == 1
+    assert "code 1" in fails[0] and "brain crashed" in fails[0]
+    fails.clear()
+
+    # A deliberate stop (shutdown / settings restart) must not be reported.
+    bm._ready_emitted = False
+    bm._stopping = True
+    bm._watch_output(_Proc(b"error: port 8765 is already in use\n", 2), url)
+    assert fails == []
+    assert ready_urls == [url]
+    bm._stopping = False
+
+    # A reader left over from before a restart (older generation) stays quiet.
+    bm._generation = 7
+    bm._watch_output(_Proc(b"", 1), url, generation=6)
+    assert fails == []
+
+
+def test_controller_post_ready_brain_failure_stops_without_starting_a_client(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6 import QtWidgets
+
+    from freefall.desktop import app as desktop_app
+    from freefall.desktop import secrets, settings as desktop_settings
+
+    qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["pytest"])
+    monkeypatch.setattr(desktop_app, "save_settings", lambda s: None)
+    monkeypatch.setattr(desktop_app, "list_visible_windows", lambda *a, **k: [])
+    monkeypatch.setattr(desktop_app.BrainManager, "start", lambda self, _s: None)
+    monkeypatch.setattr(desktop_app.BrainManager, "stop", lambda self: None)
+    monkeypatch.setattr(desktop_app.ClientBridge, "stop_session", lambda self: None)
+    started: list[dict] = []
+    monkeypatch.setattr(
+        desktop_app.ClientBridge,
+        "start_session",
+        lambda self, **kw: (started.append(kw), True)[1],
+    )
+    s = desktop_settings.DesktopSettings(language="en", provider="fake:demo", onboarding_done=True)
+    ctrl = desktop_app.DesktopController(
+        qapp, settings=s, keystore=secrets.KeyStore(tmp_path / "keys.dpapi"), skip_onboarding=True
+    )
+    ctrl._on_brain_ready("ws://127.0.0.1:8765/v1/session")
+    assert len(started) == 1
+    ctrl._on_brain_failed("brain exited with code 1 after it was ready: error: brain crashed")
+    assert ctrl._brain_ready is False
+    assert "Brain Error" in ctrl.window._brain_pill.text()
+    assert "Stopped" in ctrl.window._session_pill.text()
+    # Typing after the failure queues the text but must not spawn a new client.
+    ctrl._run_text("hello")
+    assert len(started) == 1
+    ctrl.shutdown()
+    qapp.processEvents()
+
+
+def test_brain_manager_busy_port_reports_failure_without_announcing_ready(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import socket
+    import time
+
+    from PySide6 import QtWidgets
+
+    from freefall.desktop import brain_manager, secrets
+    from freefall.desktop import settings as desktop_settings
+
+    qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["pytest"])
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.delenv("FREEFALL_EXIT_WITH_APP", raising=False)
+
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen(1)
+    port = busy.getsockname()[1]
+    s = desktop_settings.DesktopSettings(
+        language="en", provider="fake:demo", decider="local", stt="fake:", port=port, onboarding_done=True
+    )
+    bm = brain_manager.BrainManager(secrets.KeyStore(tmp_path / "keys.dpapi"))
+    ready: list[str] = []
+    fails: list[str] = []
+    bm.ready.connect(ready.append)
+    bm.failed.connect(fails.append)
+    try:
+        bm.start(s)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not fails:
+            qapp.processEvents()
+            time.sleep(0.02)
+        assert ready == []
+        assert fails and "already in use" in fails[0]
+    finally:
+        busy.close()
+        bm.stop()
+        qapp.processEvents()

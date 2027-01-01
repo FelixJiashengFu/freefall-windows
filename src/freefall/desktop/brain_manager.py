@@ -12,7 +12,7 @@ from PySide6 import QtCore
 
 from ..redact import redact
 from .secrets import KeyStore, app_data_dir
-from .settings import DesktopSettings
+from .settings import DesktopSettings, effective_stt
 
 log = logging.getLogger(__name__)
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
@@ -33,6 +33,7 @@ class BrainManager(QtCore.QObject):
         self._lock = threading.Lock()
         self._stopping = False
         self._ready_emitted = False
+        self._generation = 0
         self._log_path = app_data_dir() / "brain.log"
 
     def is_running(self) -> bool:
@@ -44,6 +45,8 @@ class BrainManager(QtCore.QObject):
         with self._lock:
             self._stopping = False
             self._ready_emitted = False
+            self._generation += 1
+            generation = self._generation
             env = os.environ.copy()
             env["FREEFALL_EXIT_WITH_APP"] = "1"
             env["PYTHONUNBUFFERED"] = "1"
@@ -70,8 +73,9 @@ class BrainManager(QtCore.QObject):
                 "--decider",
                 settings.decider,
             ]
-            if settings.stt and settings.stt != "auto":
-                cmd.extend(["--stt", settings.stt])
+            stt = effective_stt(settings.provider, settings.stt)
+            if stt and stt != "auto":
+                cmd.extend(["--stt", stt])
             if settings.stt_language:
                 cmd.extend(["--stt-language", settings.stt_language])
 
@@ -87,7 +91,7 @@ class BrainManager(QtCore.QObject):
             proc = self._proc
             self._reader = threading.Thread(
                 target=self._watch_output,
-                args=(proc, ws_url),
+                args=(proc, ws_url, generation),
                 name="freefall-brain-log",
                 daemon=True,
             )
@@ -104,7 +108,7 @@ class BrainManager(QtCore.QObject):
             log.debug("Could not open brain.log: %s", exc)
             return None
 
-    def _watch_output(self, proc: subprocess.Popen[bytes], ws_url: str) -> None:
+    def _watch_output(self, proc: subprocess.Popen[bytes], ws_url: str, generation: int | None = None) -> None:
         assert proc.stdout is not None
         log_fh = self._open_log_file()
         last_err = ""
@@ -120,7 +124,8 @@ class BrainManager(QtCore.QObject):
                 if "error:" in line.lower():
                     last_err = line
                 with self._lock:
-                    emit_ready = not self._ready_emitted and "brain listening on ws://" in line
+                    current = generation is None or generation == self._generation
+                    emit_ready = current and not self._ready_emitted and "brain listening on ws://" in line
                     if emit_ready:
                         self._ready_emitted = True
                 if emit_ready:
@@ -134,12 +139,20 @@ class BrainManager(QtCore.QObject):
                 log.debug("Failed closing brain stdout: %s", exc)
         code = proc.wait()
         with self._lock:
-            stopping = self._stopping
+            # A reader from an older generation (a deliberate restart) or a
+            # requested stop must not report the exit as a failure.
+            stopping = self._stopping or (generation is not None and generation != self._generation)
             ready_emitted = self._ready_emitted
-        if not stopping:
-            if not ready_emitted:
-                self.failed.emit(last_err or f"brain exited with code {code}")
-            self.stopped.emit(code)
+        if stopping:
+            return
+        if ready_emitted:
+            detail = f"brain exited with code {code} after it was ready"
+            if last_err:
+                detail = f"{detail}: {last_err}"
+        else:
+            detail = last_err or f"brain exited with code {code}"
+        self.failed.emit(detail)
+        self.stopped.emit(code)
 
     def stop(self) -> None:
         with self._lock:

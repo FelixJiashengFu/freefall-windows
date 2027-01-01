@@ -178,7 +178,13 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, on_listening=None):
+    """Serve sessions and the control channel until cancelled.
+
+    `on_listening` is called once the websocket listener is bound and the
+    control channel is up, just before waiting. Callers use it to announce a
+    brain that is actually ready to accept connections.
+    """
     hub = Hub(cfg)
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
@@ -187,4 +193,6 @@ async def serve(host, port, cfg):
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
+            if on_listening is not None:
+                on_listening()
             await asyncio.Future()
