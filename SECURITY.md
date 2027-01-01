@@ -1,31 +1,39 @@
 # Security
 
-Freefall can see your screen and, in `--live` mode, control your mouse and keyboard. Treat it like any tool with those powers.
+Freefall can see your screen and, with your consent, control your mouse and keyboard. Treat it like any tool with those powers. This document covers the Windows build in this repository: the Python brain and CLI, the PySide6 desktop companion, and the native Rust Windows client.
 
 ## Reporting a vulnerability
 
-Please report privately to the maintainers (open a private security advisory on the repository once it is public). Do not open a public issue for vulnerabilities. We aim to reply within 7 days.
+Report vulnerabilities privately through [GitHub's private vulnerability reporting](https://github.com/FelixJiashengFu/freefall-windows/security/advisories/new). Do not open a public issue for a vulnerability. Please include the affected version or commit, reproduction steps, and the impact. This is a volunteer project: we aim to reply within 7 days, but cannot promise a fix timeline.
 
-## What the project guarantees
+## What can leave your computer
 
-- **Disclosure first.** The app streams the whole screen to the model you pick by default and says so on one screen, accepted once, before any frame is sent; the menu bar shows what is sent and to whom while it runs. Private mode sends one app only. The command line injects nothing unless you pass `--live` and confirm at the prompt.
-- **Kill switch.** Esc twice within 1 s stops the run and releases held keys. Real mouse or keyboard input pauses the agent. `--live` refuses to start if the listen-only input tap cannot be installed.
-- **Confirmation for irreversible actions.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first (the user can turn confirmations off). See the Safety section of the README.
-- **Passwords stay out.** Password and secure text field values are never read or sent.
-- **No remote telemetry.** Timing logs are local JSONL files under `runs/`. Nothing is sent anywhere except the model and decision providers you configure.
-- **No keys on disk.** Keys are read from environment variables at call time. Config files only name the variable. Logs record variable names, never values. Provider error messages are reduced to the error text.
-- **Pinned dependencies.** Exact versions in `pyproject.toml`.
+- When a task runs against a remote provider, the provider and the decider you configure can receive: screen frames (full screen by default, or the Private target app), accessibility/UI text the agent reads, your task text, text the agent types, and audio or transcripts when you use voice features. The desktop onboarding and the native client's pre-task disclosure state the capture scope. The desktop Demo (`fake:demo` with a `local` decider) does not use the network; local Ollama/LM Studio with a local decider keeps content on the PC. Check both the provider and the decider: a local provider with a remote decider still sends content to that decider.
+- **Password fields.** The Windows client never reads, lists, or draws password field values through UI Automation. That is not the same as redacting pixels: screen frames are images of the display, so a password or secret visible on screen can still be captured. Use Private capture, close sensitive windows, and avoid entering secrets while sharing your screen.
+- **Local records.** `freefall run` writes per-session JSONL under `runs/`; task text, typed text and model output can appear there, while frames are not stored. The desktop supervisor writes `%LOCALAPPDATA%\Freefall\brain.log`, rotating at 5 MiB and replacing configured API-key values with `[redacted]`. Treat both as private and delete them when they are no longer needed.
+- **No telemetry.** Freefall does not collect analytics. Network requests go to the providers and deciders you configure. The optional `freefall update ...` commands contact GitHub only when you run them.
 
-## Windows-specific guarantees
+## Keys and secret storage
 
-- **Per-user DPAPI key storage.** The Windows desktop companion encrypts saved API keys with Windows DPAPI (`CryptProtectData`, `CRYPTPROTECT_UI_FORBIDDEN`) in `%LOCALAPPDATA%\Freefall\keys.dpapi` and preserves unreadable files as `.corrupt` rather than silently overwriting them. Plaintext keys are injected only into the local loopback `freefall serve` child process environment.
-- **Explicit Drive consent & UIPI disclosure.** Drive mode (`SendInput`) requires explicit consent before real mouse/keyboard injection. Before the first frame, the native client discloses the sharing scope (Full Screen or Private target app) and notes that elevated (Administrator) windows block low-level `Esc×2` hooks due to Windows UIPI.
-- **Safe app launcher & shell obfuscation checks.** `open "Name"` refuses URL schemes, UNC paths, drive-relative paths, parent traversal, trailing dots/spaces, shell metacharacters, and arbitrary script/control-panel extensions. The Windows deny gate normalizes `%COMSPEC%`, `$env:ComSpec`, caret/backtick escapes, inline quotes, cmd split variables, PowerShell string concatenation, and `-EncodedCommand` prefixes/aliases.
-- **Bounded bridge & log hygiene.** The `--stdio` bridge caps base64 audio payloads at 32 MiB, and the desktop brain supervisor redacts secrets and rotates `brain.log` at 5 MiB.
+- **CLI / brain.** API keys are read from environment variables at call time. The CLI does not load a `.env` file automatically and does not write keys to disk. See `.env.example` for the variable names. Use your shell or a secret manager to export them.
+- **Windows desktop app.** Keys entered in Settings are encrypted for the current Windows user with Windows DPAPI (`CryptProtectData`, `CRYPTPROTECT_UI_FORBIDDEN`) and stored at `%LOCALAPPDATA%\Freefall\keys.dpapi`. Writes use a temporary file and atomic replace; an unreadable store is preserved as `keys.dpapi.corrupt` instead of being silently overwritten. Plaintext keys exist only in memory and are passed as environment variables to the local `freefall serve` child process. The desktop redacts configured key values from `brain.log`. This desktop store is the exception to "keys stay in the environment": the CLI never writes keys, while the desktop app stores DPAPI-encrypted keys.
+- **Limits of DPAPI.** DPAPI protects the key file for the current Windows user at rest. It does not protect against malware, another process running as the same user while Freefall is running, or someone who controls your Windows session. Config files and logs name environment variables, not key values. Never commit a filled-in `.env` file; `.env` is ignored by Git.
+## Control and safety boundaries
 
-## What you should know
+- **Dry-run by default.** The CLI and the native client inject nothing unless you choose a live mode. In the desktop app, **Guide** never acts, **Background** works through UI Automation without moving the pointer, and **Drive** uses real `SendInput` mouse and keyboard input only after the explicit consent dialog. The headless native client refuses Drive unless the caller supplies the explicit consent flag that the desktop app passes after that dialog; it has no consent dialog of its own and does not collect consent for a user. The Python CLI's `run --live` asks you to type `live` to confirm unless `--yes-live` is passed.
+- **Confirmations.** The safety gate can return a confirmation verdict before risky actions such as sending messages or email, deleting, purchases and payments, and entering credentials. A caller can turn confirmations off for a session (`confirmations: false`); deny rules still apply. These checks reduce risk but are not a sandbox and do not replace reviewing what the agent is about to do.
+- **Kill switch.** Pressing Esc twice within one second stops a run and releases keys the agent is holding. When an elevated (administrator) window has focus, Windows UIPI can prevent a non-elevated Freefall from receiving those key presses or sending input to that window. Click a normal window first, or close the process. Running Freefall as administrator can widen what it is able to control; do so only when you understand the added risk.
+- **Capture scope.** Full screen capture is the default and covers the primary display. Private mode binds capture to the topmost instance of the chosen app (process id plus start time); if that window is hidden or gone, no frame is sent. Password UI Automation values are never read, but frame pixels are not redacted (see above). On Windows there is no `--exclude-app` option (that flag is supported on macOS only); use Private capture instead.
+- **Safe launcher.** The `open` command resolves allowlisted friendly app names, known folders and absolute paths through `ShellExecuteW`. It rejects URL schemes, UNC paths, parent traversal, shell metacharacters, and arbitrary scripts or control-panel files. This is an allowlist, not a general command runner.
+- **Shell-command checks.** The Windows safety gate normalizes common shell obfuscation (`%COMSPEC%`, `$env:ComSpec`, carets, backticks, split variables, `-EncodedCommand`) before its deny rules. This is defense in depth; a model can still propose unexpected actions.
 
-- Screenshots of your screen are sent to the model provider you choose, and to the decision provider for risk and verification checks. Use a local server (`ollama:`, `lmstudio:`) if that is not acceptable.
-- `runs/*.jsonl` contains the prompts, typed text and model output. Keep it private.
-- Exclude apps from capture with `--exclude-app <bundle id>` (for example a password manager).
-- Grant Screen Recording, Accessibility and Input Monitoring only to the terminal you run it from.
+## Dependency advisories
+
+- **Python.** Runtime and tool dependencies are pinned exactly, and `make ci-deps` audits every pin and the hashed brain lock with pip-audit. A dependency with no fixed release may be used only through a time-limited entry in [`scripts/ci/pip-audit-ignore.txt`](scripts/ci/pip-audit-ignore.txt); every entry names the vulnerability, package version, reason and expiry date, and the merge gate fails after that date. At the time of writing (1 January 2027), Pillow 13.0.0 is the newest release and CVE-2026-137940 has no patched release. The recorded exception expires on 28 February 2027. The affected ImageMath division helper is not used by Freefall; the image pipeline resizes, encodes and compares JPEG frames received from the user's own loopback native client.
+- **Rust.** `cargo-deny` checks the full workspace lockfile for advisories, yanks, licenses and sources. The Linux client pins zbus 5.19.3, which carries the fixes for RUSTSEC-2026-0724/0740/0741/0752. Three remaining notices (RUSTSEC-2026-0370/0371/0372) are "unmaintained standalone crate" notices for crates that zbus 6 folds into itself; they are documented in `clients/deny.toml` and are removed when the Linux client migrates to zbus 6.
+
+## Scope and known limits
+
+- The native Windows client is under active development. Its end-to-end tests run on a Windows CI runner's desktop; real hardware, DPI and display configurations vary. Do not treat a testing pass as a guarantee for every Windows setup.
+- The project is not affiliated with OpenAI, Anthropic or Google. Provider terms and data handling are governed by the providers you configure. Read their policies before sending screen or audio content.
+- If you use this project with other people's data, follow the rules that apply to that data. Freefall does not provide compliance certifications, sandboxes, or enterprise audit guarantees.

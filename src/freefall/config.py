@@ -66,10 +66,12 @@ CONFIG_PATHS = [
     CWD_CONFIG,
 ]
 # A config file in the working directory can ride along with a cloned repo.
-# It may not reroute API traffic or screen frames, pick which env vars are
-# read as keys, weaken the safety check, or choose a program to run (codex_bin).
-# The user config and an explicit --config path keep full trust; environment
-# variables still apply.
+# It may not reroute API traffic, screen frames or the voice, pick which env
+# vars are read as keys, turn session logs on or point them (or task data)
+# at a folder it controls, drop capture exclusions, switch the captured
+# display, weaken the safety check, disable dry-run, or choose a program to
+# run (codex_bin). The user config and an explicit --config path keep full
+# trust; environment variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset(
     {
         "base_urls",
@@ -88,6 +90,19 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # another company than the one the user chose.
         "provider",
         "stt",
+        "live_provider",
+        "grounder",
+        # A cloned repo must not turn session logs on, point them (or the task
+        # database) into a folder it controls, or hide an app from capture.
+        "runs_dir",
+        "log_sessions",
+        "data_dir",
+        "exclude_bundle_ids",
+        # Which display is captured, the frame guard's box, and the dry-run
+        # default (a cloned repo must never make a run act for real).
+        "display",
+        "pointer_guard_box",
+        "dry_run",
     }
 )
 
@@ -340,7 +355,7 @@ def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
     if dropped:
         print(
             f"warning: ignoring {', '.join(dropped)} from ./freefall.toml (a working-directory "
-            "config may not change keys, endpoints or safety checks; use the user config or --config)",
+            "config may not change keys, endpoints, privacy or safety checks; use the user config or --config)",
             file=sys.stderr,
             flush=True,
         )
@@ -354,8 +369,9 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         if path is None and not p.is_file():
             continue
         try:
-            with p.open("rb") as fh:
-                data = tomllib.load(fh)
+            # Windows PowerShell 5.1 writes a UTF-8 byte-order mark with
+            # -Encoding UTF8; strip it instead of failing as invalid TOML.
+            data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
             if path is None and p == CWD_CONFIG:
                 data = _untrusted(data)
             _apply(cfg, data)

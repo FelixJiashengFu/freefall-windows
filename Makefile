@@ -223,10 +223,17 @@ ci-secrets: tools
 # advisories, licenses and sources (crates.io only) with cargo-deny.
 ci-deps: tools
 	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
-	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
+	$(TPY)/python scripts/ci/gate.py audit-exceptions
+	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip \
+		$$(awk '!/^[[:space:]]*(#|$$)/ {printf "--ignore-vuln %s ", $$1}' scripts/ci/pip-audit-ignore.txt) \
+		-r .scratch/ci/pins.txt
 	@if [ -f scripts/brain-lock.txt ]; then \
-		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt; fi
-	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
+		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip \
+			$$(awk '!/^[[:space:]]*(#|$$)/ {printf "--ignore-vuln %s ", $$1}' scripts/ci/pip-audit-ignore.txt) \
+			-r scripts/brain-lock.txt; fi
+	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip \
+		$$(awk '!/^[[:space:]]*(#|$$)/ {printf "--ignore-vuln %s ", $$1}' scripts/ci/pip-audit-ignore.txt) \
+		-r scripts/ci/requirements-tools.txt
 	PATH="$(TOOLCHAIN_BIN):$$PATH" $(TOOLS_BIN)/cargo-deny --manifest-path $(CLIENTS) --locked check
 
 # Workflows: actionlint, zizmor, and our policy (no pull_request_target,
@@ -239,4 +246,3 @@ ci-workflows: tools
 
 ci-leaks: tools venv
 	$(LEAK_SCAN)
-

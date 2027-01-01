@@ -3,149 +3,238 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Freefall: the open-source alternative to OpenAI Skydive</title>
-<meta name="description" content="Freefall is a free, open-source (MIT) alternative to OpenAI Skydive for macOS. Talk to your computer and it sees the screen and clicks, types and scrolls in your apps, with any model: OpenAI, Anthropic, Gemini, OpenRouter or a local model.">
-<link rel="canonical" href="https://walidboulanouar.github.io/freefall/">
+<title>Freefall for Windows — voice and screen agent, built from source</title>
+<meta name="description" content="Freefall for Windows is an open-source voice and screen agent for Windows 10 and 11. Build from source, try the offline Demo, and use Dry-run, Guide, Background and Drive modes.">
+<link rel="canonical" href="https://felixjiashengfu.github.io/freefall-windows/">
 <meta name="robots" content="index, follow">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="Freefall">
-<meta property="og:title" content="Freefall: the open-source alternative to OpenAI Skydive">
-<meta property="og:description" content="Talk to your computer. Freefall sees the screen and acts in your apps. Free, MIT, any model, macOS 14+.">
-<meta property="og:url" content="https://walidboulanouar.github.io/freefall/">
-<meta property="og:image" content="https://walidboulanouar.github.io/freefall/og.png">
+<meta property="og:site_name" content="Freefall for Windows">
+<meta property="og:title" content="Freefall for Windows">
+<meta property="og:description" content="Open-source voice and screen agent for Windows 10/11. Source build only; no prebuilt installer is published yet.">
+<meta property="og:url" content="https://felixjiashengfu.github.io/freefall-windows/">
+<meta property="og:image" content="https://felixjiashengfu.github.io/freefall-windows/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Freefall for Windows: an open-source voice and screen agent for Windows 10 and 11.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://walidboulanouar.github.io/freefall/og.png">
+<meta name="twitter:image" content="https://felixjiashengfu.github.io/freefall-windows/og.png">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
-  "@graph": [
-    {
-      "@type": "SoftwareApplication",
-      "@id": "https://walidboulanouar.github.io/freefall/#app",
-      "name": "Freefall",
-      "description": "Open-source alternative to OpenAI Skydive. You talk to your computer and it sees the screen and acts (clicks, types, scrolls) in your apps. Works with OpenAI, Anthropic, Google Gemini, OpenRouter or a local model (Ollama, LM Studio).",
-      "url": "https://walidboulanouar.github.io/freefall/",
-      "sameAs": ["https://github.com/walidboulanouar/freefall"],
-      "downloadUrl": "https://github.com/walidboulanouar/freefall",
-      "applicationCategory": "UtilitiesApplication",
-      "operatingSystem": "macOS 14 or later",
-      "license": "https://opensource.org/licenses/MIT",
-      "isAccessibleForFree": true,
-      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
-      "featureList": [
-        "Voice and text control of your Mac",
-        "Sees the screen and clicks, types and scrolls in your apps",
-        "Any model: OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama, LM Studio",
-        "Background mode: acts inside an app without moving your mouse pointer",
-        "MCP server so Claude Code, Codex and Cursor can drive it",
-        "Confirmation before sending messages, deleting, buying or paying, enforced in code on your Mac",
-        "Press Esc twice to stop everything",
-        "No telemetry"
-      ],
-      "dateModified": "2026-12-15"
-    },
-    {
-      "@type": "WebSite",
-      "@id": "https://walidboulanouar.github.io/freefall/#site",
-      "name": "Freefall",
-      "url": "https://walidboulanouar.github.io/freefall/"
-    }
-  ]
+  "@type": "SoftwareSourceCode",
+  "name": "Freefall for Windows",
+  "description": "Open-source voice and screen computer-use agent for Windows 10/11, with a Python brain, a PySide6 desktop companion and a native Rust Windows client.",
+  "codeRepository": "https://github.com/FelixJiashengFu/freefall-windows",
+  "url": "https://felixjiashengfu.github.io/freefall-windows/",
+  "programmingLanguage": ["Python", "Rust"],
+  "runtimePlatform": "Windows 10, Windows 11",
+  "license": "https://opensource.org/licenses/MIT"
 }
 </script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="./" aria-label="Freefall home">
+    <a class="brand" href="./" aria-label="Freefall for Windows home">
       <img class="light" src="assets/freefall-logo-light.png" alt="Freefall" width="107" height="24">
-      <img class="dark" src="assets/freefall-logo-dark.png" alt="Freefall" width="107" height="24">
+      <img class="dark" src="assets/freefall-logo-dark.png" alt="" width="107" height="24">
     </a>
     <nav aria-label="Main">
-      <a href="freefall-vs-openai-skydive/">Vs OpenAI Skydive</a>
-      <a href="best-openai-skydive-alternatives/">Alternatives</a>
-      <a href="what-leaves-your-computer/">Privacy</a>
-      <a class="nav-gh" href="https://github.com/walidboulanouar/freefall">GitHub</a>
+      <a href="#install">Install</a>
+      <a href="#modes">Modes</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#cli">CLI</a>
+      <a href="#development">Development</a>
+      <a class="nav-gh" href="https://github.com/FelixJiashengFu/freefall-windows">GitHub</a>
     </nav>
   </div>
 </header>
 
-<main>
+<main id="main">
   <section class="hero wrap">
-    <h1>The open-source alternative to OpenAI Skydive</h1>
-    <p class="lede">Talk to your Mac. Freefall sees the screen and clicks, types and scrolls in your apps, with any model you choose.</p>
-    <a class="btn" href="https://github.com/walidboulanouar/freefall">
-      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95z"/></svg>
-      Star on GitHub
-    </a>
-    <p class="stars"><a href="https://github.com/walidboulanouar/freefall/stargazers">1,200+ GitHub stars in its first day</a>&nbsp;(as of 15 Dec 2026)</p>
-    <div class="hero-media">
-      <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on the screen and does it." width="600" height="600" loading="eager">
-    </div>
+    <p class="eyebrow">Freefall for Windows</p>
+    <h1>An open-source voice and screen agent for Windows</h1>
+    <p class="lede">Freefall can look at what is on your screen, explain what to do, and — only when you allow it — use real mouse and keyboard input. This repository adapts the MIT-licensed Freefall project for Windows 10 and 11.</p>
+    <p class="actions">
+      <a class="btn" href="#install">Build from source</a>
+      <a class="btn secondary" href="https://github.com/FelixJiashengFu/freefall-windows">Source on GitHub</a>
+    </p>
+    <ul class="pills" aria-label="Project facts">
+      <li>Windows 10 / 11</li>
+      <li>Python + Rust</li>
+      <li>MIT licensed</li>
+      <li>Source build only</li>
+    </ul>
   </section>
 
-  <section class="wrap">
-    <h2 id="install">Install</h2>
-    <p>You need macOS 14 or later, the Command Line Tools and Python 3.11+ (or <a href="https://docs.astral.sh/uv/">uv</a>). Xcode is not needed.</p>
-<pre><code><span class="c"># 1. Command Line Tools, if you do not have them</span>
-xcode-select --install
+  <div class="wrap layout">
+    <aside class="toc" aria-label="On this page">
+      <h2>On this page</h2>
+      <ol>
+        <li><a href="#overview">What this is</a></li>
+        <li><a href="#install">Install from source</a></li>
+        <li><a href="#demo">Try the offline Demo</a></li>
+        <li><a href="#models">Models and keys</a></li>
+        <li><a href="#modes">Modes and capture</a></li>
+        <li><a href="#privacy">Privacy and safety</a></li>
+        <li><a href="#cli">Command line</a></li>
+        <li><a href="#development">Development and tests</a></li>
+        <li><a href="#limits">Known limits</a></li>
+        <li><a href="#license">License and attribution</a></li>
+      </ol>
+    </aside>
 
-<span class="c"># 2. Get Freefall and build it (Python brain + Freefall.app)</span>
-git clone https://github.com/walidboulanouar/freefall
-cd freefall
-make app
+    <article>
+      <section id="overview">
+        <h2>What this is</h2>
+        <p>Freefall for Windows combines three parts: a Python <strong>brain</strong> that plans tasks and enforces safety checks, a <strong>PySide6 desktop companion</strong> with onboarding, settings, a push-to-talk hotkey and a click-through overlay, and a native <strong>Rust Windows client</strong> for screen capture, UI Automation and input.</p>
+        <div class="callout" role="note">
+          <p><strong>No packaged release yet.</strong> This repository currently publishes no official prebuilt installer, MSI download, tag or GitHub Release. Build from a clone using the steps below. The desktop app and the native Windows client are under active development.</p>
+        </div>
+        <p>The demo and settings defaults are offline. A real model is needed for real screen understanding; see <a href="#models">Models and keys</a>.</p>
+      </section>
 
-<span class="c"># 3. Open it</span>
-open app/build/Freefall.app</code></pre>
-    <p>Onboarding asks for three macOS permissions, lets you pick a model and paste its key (saved in your login Keychain), then runs a dry run that shows where it would click and clicks nothing. No key yet? Pick <b>Demo</b>, a scripted model that needs no key and no network.</p>
+      <section id="install">
+        <h2>Install from source</h2>
+        <p>You need Windows 10 or 11 (64-bit), <a href="https://www.python.org/downloads/windows/">Python 3.11 or newer</a> or <a href="https://docs.astral.sh/uv/">uv</a>, <a href="https://rustup.rs">Rust</a> with the Visual Studio C++ Build Tools (MSVC) so Cargo can link, and Git.</p>
+<pre><code><span class="c"># In PowerShell, from any folder</span>
+git clone https://github.com/FelixJiashengFu/freefall-windows.git
+cd freefall-windows
+powershell -ExecutionPolicy Bypass -File .\scripts\install-windows.ps1 -CreateShortcut</code></pre>
+        <p>The script creates <code>.venv</code>, installs the <code>[voice,desktop]</code> extras, builds <code>clients\target\release\freefall-windows.exe</code> with Cargo (release, locked), runs <code>freefall doctor</code>, and — with <code>-CreateShortcut</code> — puts a <code>Freefall</code> shortcut on your Desktop. It stops if a required tool or a build step fails.</p>
+        <p>Then start the desktop app:</p>
+<pre><code><span class="c"># GUI, no console window (this is what the Desktop shortcut uses)</span>
+.\Freefall.cmd
+<span class="c"># GUI with console logs</span>
+powershell -ExecutionPolicy Bypass -File .\scripts\start-freefall.ps1 -Console
+<span class="c"># Installed entry point</span>
+.\.venv\Scripts\freefall-app.exe</code></pre>
+        <p>The desktop app starts the local brain and the native client itself. The first run shows the onboarding and privacy prompt, where you can choose the offline Demo.</p>
+        <p class="note">The installer is a source-build helper, not a system-wide install: it writes inside the checkout and the Desktop shortcut. It does not add anything to <code>PATH</code> or request administrator rights for the script itself.</p>
+      </section>
 
-    <h2>Why Freefall</h2>
-    <ul>
-      <li><b>Any model.</b> OpenAI, Anthropic, Google Gemini, OpenRouter, or a local model with Ollama or LM Studio. OpenAI Skydive works only with OpenAI's model.</li>
-      <li><b>Free.</b> MIT licensed. You pay only your own model API usage, or nothing with a local model. Skydive needs a ChatGPT Pro plan ($100+ a month) or a Business Premium seat.</li>
-      <li><b>Background mode.</b> Acts inside an app without moving your mouse pointer, so you keep working.</li>
-      <li><b>Safety checks in code.</b> A confirmation before sending messages, deleting, buying or paying is enforced on your Mac, not left to the model. Press Esc twice to stop everything.</li>
-      <li><b>You know what it sends.</b> Freefall shows what it sends and to which model, you can limit capture to the one app you pick, and there is no telemetry. <a href="what-leaves-your-computer/">What leaves your computer</a>.</li>
-      <li><b>Other agents can drive it.</b> An MCP server lets Claude Code, Codex and Cursor use it.</li>
-      <li><b>Tested.</b> Over 300 automated tests; dependencies pinned to exact versions.</li>
-    </ul>
+      <section id="demo">
+        <h2>Try the offline Demo</h2>
+        <p>The built-in Demo is a scripted provider with a local decider: no API key, no model download, and no model network requests. In the desktop app, choose <strong>Start Offline Demo (No Key)</strong> on first run. The desktop defaults to provider <code>fake:demo</code> and decider <code>local</code>. From a terminal:</p>
+<pre><code>.\.venv\Scripts\python.exe -m freefall.cli run --provider fake:demo --decider local --text "show me a dry run"</code></pre>
+        <p>Dry-run is the default: Freefall describes what it would do and clicks or types nothing.</p>
+      </section>
 
-    <h2>Since launch</h2>
-    <p class="muted small">As of 15 Dec 2026.</p>
-    <ul class="facts">
-      <li><b>1,200+ stars</b>on GitHub in its first day</li>
-      <li><b>190+ forks</b>in its first day</li>
-      <li><b>50+ pull requests</b>from the community</li>
-      <li><b>330,000+ views</b>on the launch post on X</li>
-    </ul>
-    <p>Freefall was built in about 30 minutes on launch night, using Skydive itself. It runs on macOS 14 or later today; Windows and Linux are planned (help wanted, <a href="https://github.com/walidboulanouar/freefall/issues/63">issue #63</a>).</p>
+      <section id="models">
+        <h2>Models and keys</h2>
+        <p>Providers include OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Vercel AI Gateway and OpenAI-compatible endpoints, including local Ollama and LM Studio servers. The desktop Settings dialog lets you choose a preset or a custom <code>vendor:model</code> spec, set a decider, and store API keys.</p>
+        <ul>
+          <li><strong>Desktop app:</strong> API keys are encrypted for your Windows user with Windows DPAPI and stored in <code>%LOCALAPPDATA%\Freefall\keys.dpapi</code>. They are not written to disk in plaintext. See <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/SECURITY.md">SECURITY.md</a> for the boundary.</li>
+          <li><strong>CLI:</strong> keys are read from environment variables at call time. The CLI does not load a <code>.env</code> file automatically; export variables in your shell or use a secret manager. <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/.env.example">.env.example</a> lists the variable names.</li>
+        </ul>
+        <p>Privacy depends on both the provider and the decider. A local model with a remote decider still sends content to that decider. The desktop's Demo defaults are offline; the CLI's own provider and decider defaults are remote, so pass <code>--provider</code> and <code>--decider</code> explicitly for local use.</p>
+      </section>
 
-    <h2>Read next</h2>
-    <ul class="links">
-      <li><a href="best-openai-skydive-alternatives/">Best OpenAI Skydive alternatives</a><br><span class="muted small">Verdict, comparison table and FAQ, dated 15 Dec 2026.</span></li>
-      <li><a href="freefall-vs-openai-skydive/">Freefall vs OpenAI Skydive</a><br><span class="muted small">Models, price, platforms, region limits and safety, side by side.</span></li>
-      <li><a href="freefall-vs-opensky/">Freefall vs Opensky</a><br><span class="muted small">The two open-source OpenAI Skydive alternatives, compared.</span></li>
-      <li><a href="openai-skydive-alternative-windows/">OpenAI Skydive alternative for Windows</a> and <a href="openai-skydive-alternative-linux/">for Linux</a><br><span class="muted small">What runs there today. Freefall is macOS only for now.</span></li>
-      <li><a href="openai-skydive-alternative-france-eu/">OpenAI Skydive alternative in France and the EU</a><br><span class="muted small">No Business Premium seat needed, and data can stay on your Mac.</span></li>
-      <li><a href="what-leaves-your-computer/">What leaves your computer</a><br><span class="muted small">Frames, audio and accessibility text, per provider.</span></li>
-    </ul>
+      <section id="modes">
+        <h2>Modes and capture</h2>
+        <p>Dry-run is the default. Real input is never injected unless you choose a live mode; Drive additionally needs explicit consent.</p>
+        <div class="table">
+          <table>
+            <thead><tr><th>Mode</th><th>What it does</th><th>Where</th></tr></thead>
+            <tbody>
+              <tr><th>Dry-run</th><td>Plans and narrates only; nothing is clicked or typed.</td><td>Desktop app and CLI</td></tr>
+              <tr><th>Guide</th><td>Draws boxes, arrows, step markers and answer cards on a transparent, click-through overlay. It never acts.</td><td>Desktop app</td></tr>
+              <tr><th>Background</th><td>Acts inside one bound app through UI Automation; the pointer stays where you left it.</td><td>Desktop app, or the native client with <code>--mode background --private &lt;app&gt;</code></td></tr>
+              <tr><th>Drive</th><td>Real mouse and keyboard input through <code>SendInput</code> after you accept a consent dialog.</td><td>Desktop app. The headless native client only enables Drive when the caller supplies the explicit consent flag that the app passes after its dialog.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>Private capture.</strong> Full screen is the default. Private mode binds capture to the topmost instance of the selected app by process id and start time; if that window is hidden or gone, no frame is sent. Password fields are never read, listed or drawn over through UI Automation. Frame pixels are not redacted: a password visible on screen as text can still be captured. Close sensitive windows or use Private capture.</p>
+        <p><strong>Stop it.</strong> Press <kbd>Esc</kbd> twice within one second to stop a run and release keys Freefall is holding. If an elevated (administrator) window has focus, Windows UIPI may stop a non-elevated Freefall from receiving those key presses or sending input to it; click a normal window first.</p>
+      </section>
 
-    <div class="cta">
-      <p>If Freefall is useful to you, star it on GitHub. It helps other people find it.</p>
-      <a class="btn" href="https://github.com/walidboulanouar/freefall">Star on GitHub</a>
-    </div>
-  </section>
+      <section id="privacy">
+        <h2>Privacy and safety boundaries</h2>
+        <ul>
+          <li><strong>What can leave your PC.</strong> With a remote provider, the providers you configure can receive screen frames (full screen by default, or the Private app), accessibility/UI text the agent reads, your task text, the agent's typed text, and audio or transcripts when you use voice features. A decider used for risk checks can also receive content. Password field values are not read through UI Automation, but screen frames are not redacted, so anything visible on screen can still be captured.</li>
+          <li><strong>Local records.</strong> <code>freefall run</code> writes a local JSONL log under <code>runs/</code>; it can include typed text, but not frames. The desktop supervisor writes <code>%LOCALAPPDATA%\Freefall\brain.log</code>, rotation at 5 MiB, with API-key values redacted. Treat both as private.</li>
+          <li><strong>No telemetry.</strong> Freefall does not run analytics. Network requests go to the endpoints you configure; the optional <code>freefall update ...</code> commands contact GitHub only when you run them.</li>
+          <li><strong>Windows limits.</strong> UIPI applies to elevated windows as described above. <code>--exclude-app</code> is supported on macOS but not on Windows; use Private capture instead.</li>
+          <li><strong>Reporting and details.</strong> Read <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/SECURITY.md">SECURITY.md</a> for the security model, key storage, logs and how to report a vulnerability.</li>
+        </ul>
+      </section>
+
+      <section id="cli">
+        <h2>Command line</h2>
+        <p>Run these from the repository folder in PowerShell. The Python CLI runs its own sessions; the native client talks to a brain at <code>ws://127.0.0.1:8765/v1/session</code> (the desktop app starts one, or run <code>freefall.cli serve</code> in another terminal).</p>
+<pre><code><span class="c"># Environment check</span>
+.\.venv\Scripts\python.exe -m freefall.cli doctor
+
+<span class="c"># Offline demo (no key, nothing injected)</span>
+.\.venv\Scripts\python.exe -m freefall.cli run --provider fake:demo --decider local --text "show me a dry run"
+
+<span class="c"># List visible windows (no brain needed)</span>
+.\clients\target\release\freefall-windows.exe --list-windows
+
+<span class="c"># Native client: start a brain in another terminal first</span>
+.\.venv\Scripts\python.exe -m freefall.cli serve
+.\clients\target\release\freefall-windows.exe --mode dry-run --text "show me a dry run"
+.\clients\target\release\freefall-windows.exe --mode background --private notepad</code></pre>
+        <p>The native client defaults to Dry-run. For a real task it sends what it sees to the brain, so a brain must be running. <code>--exclude-app</code> is not available on Windows; use Private mode. The Python CLI can also inject input with <code>run --live</code>; it asks you to type <code>live</code> to confirm unless you pass <code>--yes-live</code>.</p>
+      </section>
+
+      <section id="development">
+        <h2>Development and tests</h2>
+        <p>Install the test tools and the desktop/voice extras into the same <code>.venv</code>:</p>
+<pre><code>.\.venv\Scripts\python.exe -m pip install -e ".[dev,voice,desktop]"
+$env:QT_QPA_PLATFORM = "offscreen"
+
+<span class="c"># Python brain and desktop tests</span>
+.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider
+
+<span class="c"># Static checks for this docs site</span>
+.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider tests/test_docs.py
+
+<span class="c"># Rust workspace tests (the brain interpreter is used by client tests)</span>
+$env:FREEFALL_PYTHON = "$PWD\.venv\Scripts\python.exe"
+cargo test --manifest-path clients\Cargo.toml --locked --workspace
+
+<span class="c"># Windows end-to-end tests against the runner's desktop</span>
+$env:FREEFALL_WINDOWS_E2E = "1"
+cargo test --manifest-path clients\Cargo.toml --locked -p freefall-windows --test e2e_windows</code></pre>
+        <p>On Windows, some Python tests are skipped by <code>tests/conftest.py</code> where they assert POSIX file modes or macOS shortcuts; the Windows native client has its own end-to-end suite. The project's CI runs the Rust Windows E2E suite on a Windows runner's desktop.</p>
+        <p>This site is published from <code>main</code> / <code>docs</code> with GitHub Pages at <a href="https://felixjiashengfu.github.io/freefall-windows/">https://felixjiashengfu.github.io/freefall-windows/</a>. It is plain static files (HTML, CSS, images and <code>llms.txt</code>) and every local link is relative, so it also works under the <code>/freefall-windows/</code> subpath. To preview it locally, run <code>.\.venv\Scripts\python.exe -m http.server 8000 --directory docs</code> and open <code>http://localhost:8000/</code>.</p>
+        <p>Contributor rules and the merge gate live in <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>.</p>
+      </section>
+
+      <section id="limits">
+        <h2>Known limits</h2>
+        <ul>
+          <li>There is no official prebuilt installer or release download yet; the only supported path is a source build.</li>
+          <li>Drive is a desktop-app feature that requires explicit consent. The headless client requires an explicit consent flag supplied by the caller; it has no consent dialog of its own.</li>
+          <li>UIPI limits input and the Esc-twice hook when an elevated window has focus and Freefall is not elevated.</li>
+          <li>Freefall sees what is on screen. Close sensitive windows or use Private capture.</li>
+          <li>The native client's end-to-end tests run on a Windows CI runner; real hardware, DPI and display setups vary.</li>
+        </ul>
+      </section>
+
+      <section id="license">
+        <h2>License and attribution</h2>
+        <p>Freefall for Windows is released under the <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/LICENSE">MIT License</a>. It is based on the MIT-licensed Freefall project and retains that attribution in the license and <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/README.md">README</a>. Freefall is not affiliated with OpenAI, Anthropic or Google.</p>
+      </section>
+    </article>
+  </div>
 </main>
 
 <footer>
-  <nav class="wrap guides" aria-label="Guides"><a href="best-openai-skydive-alternatives/">Best OpenAI Skydive alternatives</a> · <a href="freefall-vs-openai-skydive/">Freefall vs OpenAI Skydive</a> · <a href="freefall-vs-opensky/">Freefall vs Opensky</a> · <a href="openai-skydive-alternative-windows/">For Windows</a> · <a href="openai-skydive-alternative-linux/">For Linux</a> · <a href="openai-skydive-alternative-france-eu/">France and the EU</a> · <a href="what-leaves-your-computer/">What leaves your computer</a></nav>
   <div class="wrap">
-    <span>Freefall is open source under the MIT license. Not affiliated with OpenAI.</span>
-    <span><a href="https://github.com/walidboulanouar/freefall">GitHub</a> · <a href="llms.txt">llms.txt</a> · <a href="sitemap.xml">Sitemap</a></span>
+    <p>Freefall for Windows · MIT licensed · based on the Freefall project</p>
+    <nav aria-label="Repository">
+      <a href="https://github.com/FelixJiashengFu/freefall-windows">GitHub</a>
+      <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/README.md">README</a>
+      <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/SECURITY.md">Security</a>
+      <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/LICENSE">License</a>
+      <a href="llms.txt">llms.txt</a>
+      <a href="sitemap.xml">Sitemap</a>
+    </nav>
   </div>
 </footer>
 </body>

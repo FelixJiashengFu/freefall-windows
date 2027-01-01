@@ -1,36 +1,29 @@
 # Freefall for Windows
 
-**Freefall for Windows** 是开源语音 + 屏幕 AI 助手（基于 MIT 协议由 [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall) 深度适配 Windows 10/11）。支持自选模型（OpenRouter、OpenAI、Anthropic、Google Gemini、DeepSeek 或本地 Ollama / LM Studio，以及零密钥离线 Demo），集成了原生 Rust Windows 客户端（`Windows.Graphics.Capture` 采图、UI Automation、低级键盘/鼠标急停钩子）、**全屏点击穿透透明教学覆盖层**与 **PySide6 Windows 桌面伴侣应用**。
+**Freefall for Windows** 是开源语音 + 屏幕 AI 助手，基于 MIT 协议的 Freefall 项目适配 Windows 10/11。它由 Python Brain、PySide6 Windows 桌面伴侣应用和原生 Rust Windows 客户端组成。**当前仅支持从源码构建，尚无官方预构建安装包、标签或 GitHub Release。**
 
-**Freefall for Windows** adapts the open-source voice + screen agent [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall) (MIT License) into a complete Windows 10/11 desktop companion application backed by the native Rust `freefall-windows` client (`Windows.Graphics.Capture`, UI Automation, `ShellExecuteW` launcher, and low-level emergency-stop hooks) plus a click-through transparent screen overlay.
+**Freefall for Windows** is an open-source voice-and-screen computer-use agent for Windows 10/11, adapted from the MIT-licensed Freefall project. It combines a Python brain, a PySide6 Windows desktop companion, and a native Rust Windows client. **It is source-build only today: no official prebuilt installer, tag or GitHub Release is published.**
+
+[文档 / Docs](https://felixjiashengfu.github.io/freefall-windows/) · [文档源文件 / Docs source](docs/index.html) · [安全政策 / Security](SECURITY.md) · [贡献 / Contributing](CONTRIBUTING.md) · [License](LICENSE)
 
 <a href="https://github.com/FelixJiashengFu/freefall-windows#start-of-content" title="打开仓库后，点击右上角的 Star"><img src=".github/star-zh.svg" width="182" height="36" alt="在 GitHub 点星 · freefall-windows"></a>
 
 ---
 
-## 核心特性 / Features
+## 当前状态 / Status
 
-| 能力 / Feature | 中文说明 | English Description |
-|---|---|---|
-| **四种安全模式 / 4 Modes** | **Dry-run 演练**（默认，只规划不操作）· **Guide 教学**（透明屏幕覆盖层画框/箭头/步骤徽章/答疑卡片，永不点击）· **Background 后台**（绑定单应用，通过 UI Automation 后台操作，不抢鼠标）· **Drive 接管**（需弹窗明确授权，`SendInput` 真实键鼠操作） | **Dry-run** (default; plans only) · **Guide** (click-through screen overlay with boxes, arrows, step badges, answer cards; never acts) · **Background** (Private app via UI Automation; pointer stays put) · **Drive** (explicit consent modal; real `SendInput`) |
-| **Private 单应用隐私模式** | 通过 `Windows.Graphics.Capture` 仅采集所选目标应用的窗口，遮挡或未启动时 Fail-Closed；自动屏蔽所有密码输入框内容与坐标绘制 | Per-window `Windows.Graphics.Capture` bound to PID + process start time; fails closed; password fields are never read, listed, or drawn over |
-| **安全应用启动 / Safe Launcher** | 支持 `open "Notepad"` / `open "Downloads"` 等命令，拒绝 URL 协议与 Shell 元字符 | Supports `open "Notepad"` / `open "Downloads"` via `ShellExecuteW`, rejecting URL schemes and shell metacharacters |
-| **DPAPI 密钥加密** | API Key 使用当前用户的 Windows DPAPI（`CryptProtectData`）加密存储于 `%LOCALAPPDATA%\Freefall\keys.dpapi`（原子写入 + 损坏自动备份为 `.corrupt`），磁盘无明文；保存后自动检测指纹变化并热重启本地 `freefall serve` | API keys encrypted per-user with Windows DPAPI (`%LOCALAPPDATA%\Freefall\keys.dpapi`, atomic write + `.corrupt` backup), never plaintext on disk; saving keys or local endpoints hot-restarts `freefall serve` |
-| **安全护栏加固 / Hardened Safety** | 支持检测 `%COMSPEC%` / `$env:ComSpec` / 脱字符 / 反引号 / 变量拆分 / `-EncodedCommand` 等 Windows Shell 混淆绕过；连续 3 轮所有命令被拒自动中止；`SendInput` 15 ms 逐字节奏防止 Win11 记事本漏字/重字 | Blocks Windows shell obfuscation (`%COMSPEC%`, carets, backticks, split vars, `-EncodedCommand`); stops after 3 fully-refused turns; 15 ms paced `SendInput` prevents dropped/duplicated chars in Win11 Notepad |
-| **桌面体验增强 / Companion UX** | 实时显示共享范围与 UIPI 管理员窗口 `Esc×2` 提示；`freefall doctor` 后台异步运行不卡界面；覆盖层退场渐隐且容错异常坐标；日志 5 MiB 自动轮转，支持一键复制/清空时间线与首句语音队列缓冲 | Live disclosure & UIPI warning; non-blocking background `freefall doctor`; smooth overlay fade-out with NaN-safe coords; 5 MiB `brain.log` rotation, timeline copy/clear, and cold-start audio queueing |
-| **语音推按说话 / Push-to-Talk** | 24 kHz 单声道 PCM16 麦克风输入，默认全局热键 **`Ctrl+Alt+Space`**（避开中文输入法 `Ctrl+Space` 冲突，可在设置中更换） | 24 kHz mono PCM16 push-to-talk audio; default global hotkey **`Ctrl+Alt+Space`** (avoids Windows IME `Ctrl+Space` conflicts) |
-| **一键急停 / Killswitch** | 任何模式下**连按两次 `Esc`**（1 秒内）立即停止一切操作并释放所有按住的键；**单按 `Esc`** 清除 Guide 屏幕标注 | Press **`Esc` twice** within 1 s to emergency-stop everything and release held keys; single **`Esc`** clears Guide overlay drawings |
+- **仅源码构建 / Source build only.** 没有官方安装包、MSI 下载或 Release；`clients/windows/packaging/build-msi.ps1` 是未来的打包脚本，当前不是下载入口。 / There is no official installer, MSI download, or Release yet; the MSI packaging script is future scaffolding, not a supported download.
+- Windows 桌面应用与原生客户端仍在开发中。CI 在 Windows runner 上运行 Python/桌面测试、Rust 客户端测试，以及桌面端到端测试（屏幕采集、UI Automation、钩子）。 / The desktop app and native client are under active development. CI runs the Python/desktop tests, Rust client tests and the Windows end-to-end suite on a Windows runner.
+- Windows 上有些 Python 测试因断言 POSIX 文件权限或 macOS 快捷键而被跳过，见 `tests/conftest.py`；原生客户端有独立的 Windows 端到端测试。 / Some Python tests are skipped on Windows where they assert POSIX file modes or macOS shortcuts (`tests/conftest.py`); the native client has its own Windows end-to-end suite.
 
----
+## 快速开始 / Quick start
 
-## 快速安装与启动 / Quick Install & Launch
+环境要求 / Prerequisites：
 
-### 环境要求 / Prerequisites
-- **Windows 10 (1903+) / Windows 11**
-- **Python 3.11+**（推荐 [uv](https://docs.astral.sh/uv/)）
-- **Rust 工具链**（`cargo` + Visual Studio C++ Build Tools / MSVC，用于本地编译 `freefall-windows.exe`）
-
-### 一键安装与构建 / One-Step Install
+- Windows 10 或 Windows 11（64 位） / Windows 10 or Windows 11, 64-bit
+- Python 3.11+ 或 [uv](https://docs.astral.sh/uv/) / Python 3.11+ or uv
+- [Rust](https://rustup.rs) 工具链（`cargo`）与 Visual Studio C++ Build Tools（MSVC） / Rust toolchain and MSVC build tools
+- Git
 
 ```powershell
 git clone https://github.com/FelixJiashengFu/freefall-windows.git
@@ -38,84 +31,118 @@ cd freefall-windows
 powershell -ExecutionPolicy Bypass -File .\scripts\install-windows.ps1 -CreateShortcut
 ```
 
-### 启动桌面伴侣应用 / Launch Desktop App
+脚本会创建 `.venv`、安装 `.[voice,desktop]`、用 Cargo 构建 `clients\target\release\freefall-windows.exe`（release、locked）、运行 `freefall doctor`，并在传入 `-CreateShortcut` 时创建桌面快捷方式。它不会系统级安装，也不会把目录加入 `PATH`。 / The script creates `.venv`, installs `.[voice,desktop]`, builds the native client with Cargo (release, locked), runs `freefall doctor`, and with `-CreateShortcut` writes a Desktop shortcut. It is a source-build helper, not a system-wide install and it does not edit `PATH`.
 
-- 直接双击仓库根目录下的 **`Freefall.cmd`**（或桌面快捷方式 `Freefall`）
-- 或通过命令行启动：
+启动 / Launch：
 
 ```powershell
-.\Freefall.cmd                                                              # 无控制台窗口启动（双击可用） / GUI launch
-powershell -ExecutionPolicy Bypass -File .\scripts\start-freefall.ps1 -Console  # 带控制台日志输出 / With console logs
-.\.venv\Scripts\freefall-app.exe                                            # 通过虚拟环境脚本启动 / Entry point
+.\Freefall.cmd                                                              # 桌面应用（无控制台） / desktop app
+powershell -ExecutionPolicy Bypass -File .\scripts\start-freefall.ps1 -Console  # 桌面应用（带控制台日志） / with logs
+.\.venv\Scripts\freefall-app.exe                                            # 控制台入口 / console entry point
 ```
 
-首次运行会弹出**隐私与安全提示弹窗**，支持一键选择 **离线 Demo（无需 API Key）** 体验，或前往设置配置 OpenRouter / OpenAI / Anthropic / Gemini / DeepSeek / 本地 Ollama。
+首次运行会显示引导与数据披露；可在其中选择**离线 Demo（无需 Key）**。桌面端的 Demo 默认使用 `fake:demo` provider 和 `local` decider，不访问模型网络。 / The first run shows onboarding and the data disclosure, where you can pick the offline Demo. The desktop Demo defaults to provider `fake:demo` and decider `local`, with no model network requests.
 
----
-
-## 命令行工具 / CLI Usage
-
-除了桌面应用，你也可以直接运行底层 CLI：
+不想打开界面时 / Without the GUI：
 
 ```powershell
-# 环境与权限体检 / Check environment, displays, keys, microphone
-.\.venv\Scripts\python.exe -m freefall.cli doctor
+.\.venv\Scripts\python.exe -m freefall.cli run --provider fake:demo --decider local --text "show me a dry run"
+```
 
-# 终端无键鼠离线 Dry-run 演示 / Terminal offline dry-run demo
+这是离线演练（Dry-run）：只规划、不点击也不输入。 / This is an offline Dry-run: it plans and narrates, and injects nothing.
+
+## 模式 / Modes
+
+| 模式 / Mode | 行为 / Behavior |
+|---|---|
+| **Dry-run**（默认 / default） | 只规划与解说，不注入任何输入。 / Plans and narrates; never injects input. |
+| **Guide** | 在透明点击穿透覆盖层上画框、箭头、步骤徽章与答疑卡片；永不操作。 / Draws boxes, arrows, step markers and answer cards on a click-through overlay; never acts. |
+| **Background** | 绑定单个应用，通过 UI Automation 操作，指针不移动。 / Acts inside one bound app through UI Automation; the pointer stays put. |
+| **Drive** | 经桌面应用明确同意后用 `SendInput` 进行真实键鼠操作。 / Real mouse and keyboard input via `SendInput` after explicit consent in the desktop app. |
+
+- 无头原生客户端只在调用方显式给出同意标记时才允许 Drive，它本身没有同意对话框；日常请从桌面应用使用 Drive。 / The headless native client only enables Drive when the caller supplies the explicit consent flag the desktop app passes after its dialog; it has no consent dialog of its own.
+- **Private 单应用采集**：默认采集全屏；Private 模式按 PID 和进程启动时间绑定到所选应用的最顶层窗口，窗口隐藏或退出时不发送画面。密码输入框的内容不会通过 UI Automation 被读取、列出或绘制，但**画面像素不会被涂黑**；屏幕上可见的密码仍可能被截入画面。请关闭敏感窗口或使用 Private。 / Full screen is captured by default; Private binds capture to the topmost instance of the selected app by PID and process start time and fails closed when that window is hidden or gone. Password fields are never read, listed, or drawn over through UI Automation, but **frame pixels are not redacted**: a password visible on screen can still be captured. Close sensitive windows or use Private.
+- **急停 / Killswitch**：一秒内连按两次 `Esc` 停止任务并释放按住的键。当焦点在管理员（提权）窗口上时，非提权的 Freefall 可能收不到 `Esc×2`（Windows UIPI）；请先点击普通窗口，或从桌面应用停止。 / Press `Esc` twice within one second to stop a run and release held keys. When an elevated (administrator) window has focus, a non-elevated Freefall may not receive `Esc×2` (Windows UIPI); click a normal window first or stop it from the desktop app.
+
+## 模型与密钥 / Models and keys
+
+支持的 provider 包括 OpenAI、Anthropic、Google Gemini、OpenRouter、DeepSeek、Vercel AI Gateway、OpenAI-compatible 端点，以及本地 Ollama / LM Studio。桌面端设置中可选择预设或自定义 `vendor:model`、设置 decider，并保存 API Key。 / Supported providers include OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Vercel AI Gateway, OpenAI-compatible endpoints, and local Ollama/LM Studio. Desktop Settings lets you pick a preset or custom `vendor:model`, set a decider, and save API keys.
+
+- **桌面应用 / Desktop app**：API Key 用当前 Windows 用户的 DPAPI 加密后保存在 `%LOCALAPPDATA%\Freefall\keys.dpapi`，磁盘上没有明文；明文只传给本地 `freefall serve` 子进程的环境。 / Keys are encrypted for the current Windows user with DPAPI at `%LOCALAPPDATA%\Freefall\keys.dpapi`, never in plaintext on disk; plaintext is passed only to the local `freefall serve` child process environment.
+- **CLI**：Key 在调用时从环境变量读取；CLI **不会自动读取 `.env`**。请在你的 shell 或 secret manager 中设置变量；[.env.example](.env.example) 只列出变量名。 / Keys are read from environment variables at call time; the CLI **does not load `.env` automatically**. Export variables in your shell or a secret manager; [.env.example](.env.example) is a reference. On PowerShell, for example: `$env:OPENAI_API_KEY = "..."`.
+- 隐私取决于 provider 和 decider 两者：本地模型配远程 decider 仍会把内容发给 decider。CLI 自带的 provider/decider 默认值是远程的；本地使用请显式传入 `--provider` 与 `--decider`。 / Privacy depends on both the provider and the decider: a local model with a remote decider still sends content to that decider. The CLI's built-in provider and decider defaults are remote; pass `--provider` and `--decider` explicitly for local use.
+
+## 隐私与安全 / Privacy and security
+
+- 使用远程 provider 时，模型/决策方可收到：屏幕画面（默认全屏或 Private 应用）、读取到的 UI/无障碍文本（密码框值除外）、任务文本、被输入的文本，以及使用语音功能时的音频或转写。画面像素本身不会被脱敏，屏幕上的可见密码也属于画面内容。 / With a remote provider, the providers can receive screen frames (full screen or the Private app), accessibility/UI text the agent reads (password values excluded), task text, typed text, and audio or transcripts when voice is used. Frame pixels are not redacted, so a password visible on screen is part of the image content.
+- 本地记录只留在这台电脑上：`freefall run` 在 `runs/` 下写 JSONL（可包含输入文本，不存画面）；桌面端在 `%LOCALAPPDATA%\Freefall\brain.log` 写日志，5 MiB 轮转并脱敏 API Key 值。请把它们当隐私数据。 / Local records stay on the machine: `freefall run` writes JSONL under `runs/` (may include typed text; no frames); the desktop supervisor writes `%LOCALAPPDATA%\Freefall\brain.log`, rotating at 5 MiB with API-key values redacted. Treat both as private.
+- 没有遥测。网络请求只发往你配置的端点；运行可选的 `freefall update ...` 命令时才会访问 GitHub。 / No telemetry. Network requests go to the providers you configure; the optional `freefall update ...` commands contact GitHub only when you run them.
+- `--exclude-app` 只在 macOS 上受支持，Windows 上请用 Private 模式。 / `--exclude-app` is supported on macOS but not on Windows; use Private capture.
+- 完整边界、密钥存储限制和漏洞报告方式见 [SECURITY.md](SECURITY.md)。 / See [SECURITY.md](SECURITY.md) for the full boundary, key-storage limits and vulnerability reporting.
+
+## 命令行 / CLI
+
+```powershell
+.\.venv\Scripts\python.exe -m freefall.cli doctor
 .\.venv\Scripts\python.exe -m freefall.cli run --provider fake:demo --decider local --text "show me a dry run"
 
-# 枚举当前可见 Windows 窗口 / List visible windows as JSON
-.\clients\target\release\freefall-windows.exe --list-windows
+# 原生客户端：先启动 brain（桌面应用会自动启动，或单独运行下一行） / native client: start a brain first
+.\.venv\Scripts\python.exe -m freefall.cli serve
 
-# 直接运行 Rust 客户端（默认 dry-run） / Run Rust Windows client
+.\clients\target\release\freefall-windows.exe --list-windows
 .\clients\target\release\freefall-windows.exe --mode dry-run --text "show me a dry run"
+.\clients\target\release\freefall-windows.exe --mode background --private notepad
 ```
 
----
+原生客户端默认 `ws://127.0.0.1:8765/v1/session`；`--list-windows` 不需要 brain。Python CLI 的 `run --live` 会要求输入 `live` 确认（除非传入 `--yes-live`）。 / The native client defaults to `ws://127.0.0.1:8765/v1/session`; `--list-windows` needs no brain. The Python CLI's `run --live` asks you to type `live` to confirm unless `--yes-live` is passed.
 
-## 架构概览 / Architecture
+## 架构 / Architecture
 
 ```text
-Freefall Desktop App (src/freefall/desktop/, PySide6)
-  ├── MainWindow + SettingsDialog + ConfirmDialog + OnboardingDialog
-  ├── OverlayWindow (click-through transparent virtual-desktop QPainter overlay)
-  ├── KeyStore (Windows DPAPI CryptProtectData -> %LOCALAPPDATA%\Freefall\keys.dpapi)
-  ├── PushToTalkRecorder (24 kHz mono PCM16) + GlobalHotkeyFilter (Ctrl+Alt+Space)
+PySide6 desktop app (src/freefall/desktop/)
   ├── BrainManager ──► python -m freefall.cli serve (ws://127.0.0.1:8765/v1/session)
-  └── ClientBridge ──► freefall-windows.exe --stdio (JSON-lines)
-                         ├── clients/core: protocol v1, session, privacy, lines, bridge
-                         └── clients/windows: WGC capture, UIA, SendInput/PostMessage, ShellExecuteW, LL hooks
+  ├── ClientBridge ──► freefall-windows.exe --stdio (JSON lines)
+  └── OverlayWindow / KeyStore (DPAPI) / PushToTalkRecorder / GlobalHotkeyFilter
+
+Python brain (src/freefall/): model providers, safety gate, modes, voice, MCP
+Rust client (clients/): shared core plus clients/windows/ — Windows.Graphics.Capture,
+UI Automation, SendInput, ShellExecuteW launcher, low-level keyboard/mouse hooks
 ```
 
----
-
-## 隐私与 Windows 权限注意事项 / Privacy & Security Disclosures
-
-1. **屏幕与语音发送范围**：运行任务时，全屏画面（或 Private 模式下仅目标应用的窗口）、无障碍文本（**密码框始终跳过**）和按住说话时的语音会发送至你配置的模型提供商；选用内置 **Demo** 或本地 **Ollama / LM Studio** 时数据不出本机。
-2. **管理员权限窗口限制**：由于 Windows UIPI 安全隔离，当焦点位于“以管理员身份运行”的窗口时，普通权限的 `freefall-windows` 全局钩子无法收到 `Esc×2` 急停信号；请先点击普通窗口或关闭管理员窗口。
-3. **协议一致性**：客户端与 Brain 严格遵循 `protocol/freefall-protocol.v1.json` 规范。
-
----
-
-## 开发与测试 / Development & Testing
+## 开发与测试 / Development and testing
 
 ```powershell
-# Python & 桌面伴侣测试（含协议校验、DPAPI 加密与 --stdio 端到端测试）
+# 测试工具与桌面/语音依赖（安装脚本默认只装 .[voice,desktop]） / test tools + desktop/voice extras
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,voice,desktop]"
 $env:QT_QPA_PLATFORM = "offscreen"
-.\.venv\Scripts\python.exe -m pytest
 
-# Rust 工作区与协议校验测试（--locked）
+.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider
+.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider tests/test_docs.py
+
 $env:FREEFALL_PYTHON = "$PWD\.venv\Scripts\python.exe"
 cargo test --manifest-path clients\Cargo.toml --locked --workspace
 
-# 真实 Windows 11 桌面端到端测试（屏幕采集 + UIA + 钩子 + Drive 释放）
 $env:FREEFALL_WINDOWS_E2E = "1"
 cargo test --manifest-path clients\Cargo.toml --locked -p freefall-windows --test e2e_windows
 ```
 
----
+规则与合并门禁见 [CONTRIBUTING.md](CONTRIBUTING.md)。 / Contributor rules and the merge gate are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## 开源许可与致谢 / License & Attribution
+## 文档 / Documentation
 
-- 本仓库保留上游 [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall) 的完整 Git 提交历史与 **[MIT License](LICENSE)**。
-- 上游项目原版支持 macOS 14+ 与实验性多平台客户端核心；本仓库在其基础上补全了 Windows 10/11 Python/Rust 运行时修复、WinRT 跨线程 MTA 生命周期修复、应用启动器、屏幕绘图协议支持与原生 PySide6 Windows 桌面伴侣应用。
+文档站：<https://felixjiashengfu.github.io/freefall-windows/>，由本仓库 `main` 分支的 `docs/` 目录通过 GitHub Pages 发布。站点源文件入口为 [docs/index.html](docs/index.html)。
+
+The documentation site is published from `main` / `docs` on GitHub Pages at <https://felixjiashengfu.github.io/freefall-windows/>. The source entry point is [docs/index.html](docs/index.html).
+
+本地预览（站内本地链接均为相对路径，可在 `docs/` 根目录直接预览） / Local preview (local links are relative, so serving `docs/` at its root works):
+
+```powershell
+.\.venv\Scripts\python.exe -m http.server 8000 --directory docs
+# 然后打开 http://localhost:8000/
+```
+
+`docs/` 的 canonical、`og:url`、`og:image`、`sitemap.xml` 和 `robots.txt` 都指向 `https://felixjiashengfu.github.io/freefall-windows/`；`tests/test_docs.py` 检查站内链接、canonical/OG/JSON-LD、sitemap、robots，并防止旧上游链接与旧营销断言回流。 / The site metadata (canonical, Open Graph, JSON-LD, sitemap and robots) is tied to the same origin, and `tests/test_docs.py` checks internal links plus that metadata and guards against removed upstream content and stale marketing claims.
+
+## 许可证 / License
+
+MIT，见 [LICENSE](LICENSE)。本项目基于 [Freefall](https://github.com/walidboulanouar/freefall)（MIT）适配 Windows，保留上游署名。与 OpenAI、Anthropic、Google 无隶属关系。 / MIT; see [LICENSE](LICENSE). Freefall for Windows is adapted from the MIT-licensed [Freefall](https://github.com/walidboulanouar/freefall) project and retains its attribution. Not affiliated with OpenAI, Anthropic or Google.

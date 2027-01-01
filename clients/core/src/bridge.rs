@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -95,7 +97,7 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err("invalid base64 length".into());
     }
     let val = |b: u8| -> Result<u8, String> {
@@ -130,7 +132,7 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn spawn_stdin_reader() -> mpsc::Receiver<Option<Result<StdioCommand, String>>> {
+fn spawn_stdin_reader(stop: Arc<AtomicBool>) -> mpsc::Receiver<Option<Result<StdioCommand, String>>> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("freefall-stdio-in".into())
@@ -145,6 +147,11 @@ fn spawn_stdin_reader() -> mpsc::Receiver<Option<Result<StdioCommand, String>>> 
                         }
                         let parsed = serde_json::from_str::<StdioCommand>(trimmed)
                             .map_err(|e| format!("bad stdio command: {e}"));
+                        // A Stop must break a running `wait` even though this
+                        // reader, not the session loop, sees the line first.
+                        if matches!(&parsed, Ok(StdioCommand::Stop)) {
+                            stop.store(true, Ordering::Relaxed);
+                        }
                         if tx.send(Some(parsed)).is_err() {
                             break;
                         }
@@ -152,6 +159,8 @@ fn spawn_stdin_reader() -> mpsc::Receiver<Option<Result<StdioCommand, String>>> 
                     Err(_) => break,
                 }
             }
+            // stdin closed (the app stopped or exited): unblock a wait too.
+            stop.store(true, Ordering::Relaxed);
             let _ = tx.send(None);
         })
         .ok();
@@ -211,7 +220,8 @@ pub fn run_stdio<F>(client_name: &str, disclosure_fn: fn(&Args) -> String, real_
 where
     F: Fn(Option<&str>) -> Result<(Backends, RunHooks), String>,
 {
-    let rx = spawn_stdin_reader();
+    let stop_signal = Arc::new(AtomicBool::new(false));
+    let rx = spawn_stdin_reader(stop_signal.clone());
     emit_json(&json!({ "event": "ready" }));
 
     let (brain, mode_str, drive_consent, private, enable_draw, fake) = loop {
@@ -305,6 +315,7 @@ where
     let stop_requested = Rc::new(RefCell::new(false));
     let mut client = Client::new(cfg, transport, backends);
     client.set_user_monitor(hooks.user_events);
+    client.set_stop_flag(stop_signal);
     client.set_event_sink(Box::new(|ev| {
         emit_json(&format_session_event(ev));
     }));

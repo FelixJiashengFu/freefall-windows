@@ -51,7 +51,6 @@ fn friendly_exe(name_lower: &str) -> Option<&'static str> {
         "edge" | "microsoft edge" | "msedge" => Some("msedge.exe"),
         "chrome" | "google chrome" => Some("chrome.exe"),
         "firefox" | "mozilla firefox" => Some("firefox.exe"),
-        "vscode" | "visual studio code" | "vs code" | "code" => Some("code.cmd"),
         "task manager" | "taskmgr" | "任务管理器" => Some("taskmgr.exe"),
         "snipping tool" | "snippingtool" | "截图工具" => Some("SnippingTool.exe"),
         "wordpad" => Some("wordpad.exe"),
@@ -240,12 +239,48 @@ mod tests {
         ] {
             assert!(resolve(bad, Some(&home), |_| false).is_err(), "{bad:?}");
         }
-        // Explicitly allowlisted friendly app mapping to code.cmd remains allowed.
-        assert_eq!(
-            resolve("vscode", Some(&home), |_| false).unwrap(),
-            LaunchTarget::App {
-                executable: "code.cmd".into()
-            }
+    }
+
+    #[test]
+    fn friendly_apps_never_resolve_to_a_script() {
+        let home = PathBuf::from(r"C:\Users\runneradmin");
+        // VS Code's command-line shim is a .cmd file; `open` must not launch
+        // a script name through ShellExecuteW's search path.
+        assert_eq!(friendly_exe("vscode"), None);
+        assert_eq!(friendly_exe("code"), None);
+        for name in [
+            "notepad",
+            "calculator",
+            "paint",
+            "explorer",
+            "terminal",
+            "powershell",
+            "cmd",
+            "edge",
+            "chrome",
+            "firefox",
+            "task manager",
+            "snipping tool",
+            "wordpad",
+        ] {
+            let exe = friendly_exe(name).unwrap_or_else(|| panic!("{name} should map"));
+            assert!(exe.ends_with(".exe"), "{name} -> {exe}");
+            assert!(
+                !BLOCKED_SCRIPT_EXTS.iter().any(|ext| exe.ends_with(ext)),
+                "{name} -> {exe} is a blocked script extension"
+            );
+        }
+        // `vscode` falls through to the bare-name path (vscode.exe), never to
+        // the old code.cmd mapping.
+        let vscode = resolve("vscode", Some(&home), |_| false).unwrap();
+        assert!(
+            !matches!(&vscode, LaunchTarget::App { executable }
+                if BLOCKED_SCRIPT_EXTS.iter().any(|ext| executable.to_ascii_lowercase().ends_with(ext))),
+            "vscode must not resolve to a script: {vscode:?}"
+        );
+        assert!(
+            !matches!(&vscode, LaunchTarget::App { executable } if executable.eq_ignore_ascii_case("code.cmd")),
+            "vscode must not resolve to code.cmd: {vscode:?}"
         );
     }
 }

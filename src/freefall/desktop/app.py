@@ -58,12 +58,7 @@ class DesktopController(QtCore.QObject):
             self.window.append_log(tr(self._settings.language, "log_keystore_corrupt"), "warn")
 
         if not skip_onboarding and not self._settings.onboarding_done:
-            dlg = OnboardingDialog(self._settings.language, self.window)
-            dlg.exec()
-            self._settings.onboarding_done = True
-            save_settings(self._settings)
-            if dlg.open_settings:
-                self._open_settings()
+            self._show_onboarding()
 
         self.window.show()
         self.start_brain()
@@ -126,12 +121,35 @@ class DesktopController(QtCore.QObject):
         self.window.request_toggle_top.connect(self._toggle_topmost)
         self.window.request_quit.connect(self.shutdown)
 
-    def _register_hotkey(self) -> None:
-        ok = self.hotkey.register(self._settings.hotkey)
-        if not ok and sys.platform == "win32":
-            self.window.append_log(
-                tr(self._settings.language, "log_hotkey_failed", hotkey=self._settings.hotkey), "warn"
-            )
+    def _register_hotkey(self) -> bool:
+        wanted = self._settings.hotkey
+        if self.hotkey.register(wanted):
+            return True
+        if sys.platform != "win32":
+            return False
+        current = self.hotkey.registered_spec
+        if current:
+            self._settings.hotkey = current
+            self.window.append_log(tr(self._settings.language, "log_hotkey_kept", hotkey=wanted, old=current), "warn")
+            self.window.set_recording(self.recorder.is_recording)
+        else:
+            self.window.append_log(tr(self._settings.language, "log_hotkey_failed", hotkey=wanted), "warn")
+        return False
+
+    def _show_onboarding(self) -> None:
+        dlg = OnboardingDialog(self._settings.language, self.window)
+        if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return
+        if dlg.open_settings:
+            self._open_settings()
+            return
+        self._mark_onboarding_done()
+
+    def _mark_onboarding_done(self) -> None:
+        if self._settings.onboarding_done:
+            return
+        self._settings.onboarding_done = True
+        save_settings(self._settings)
 
     def start_brain(self) -> None:
         self._brain_ready = False
@@ -320,12 +338,15 @@ class DesktopController(QtCore.QObject):
         dlg = SettingsDialog(self._settings, self._keystore, self.window)
         if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return
-        save_settings(self._settings)
+        if getattr(dlg, "show_onboarding", False):
+            self._show_onboarding()
+            return
         if self._settings.always_on_top != old_top:
             self.window.set_topmost(self._settings.always_on_top)
+        if self._settings.hotkey != old_hotkey:
             self._register_hotkey()
-        elif self._settings.hotkey != old_hotkey:
-            self._register_hotkey()
+        self._settings.onboarding_done = True
+        save_settings(self._settings)
         self.window.retranslate()
         if self._brain_config_snapshot() != old_brain_cfg:
             self.window.append_log(tr(self._settings.language, "log_keys_restarted"), "info")
@@ -341,7 +362,6 @@ class DesktopController(QtCore.QObject):
         self._settings.always_on_top = on_top
         save_settings(self._settings)
         self.window.set_topmost(on_top)
-        self._register_hotkey()
 
     def shutdown(self) -> None:
         if self._shut_down:

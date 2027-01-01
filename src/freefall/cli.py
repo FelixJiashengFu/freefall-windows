@@ -1248,11 +1248,23 @@ def exit_with_app(stdin=None) -> None:
     import threading
 
     stream = stdin or sys.stdin.buffer
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        fd = None
 
     def watch():
         try:
-            while stream.read(4096):
-                pass
+            if fd is not None:
+                # Read the descriptor, not the buffered stream: the interpreter
+                # can exit while this daemon thread is blocked, and holding the
+                # BufferedReader lock then aborts with a fatal error instead of
+                # the real startup error (e.g. a busy port).
+                while os.read(fd, 4096):
+                    pass
+            else:
+                while stream.read(4096):
+                    pass
         except (OSError, ValueError):
             pass
         os.kill(os.getpid(), signal.SIGTERM)
@@ -1283,12 +1295,16 @@ def cmd_serve(args):
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-    print(
-        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
-        flush=True,
-    )
+
+    def announce_listening() -> None:
+        # Only after the listener and the control channel are up (see serve).
+        print(
+            f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
+            flush=True,
+        )
+
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, on_listening=announce_listening))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):

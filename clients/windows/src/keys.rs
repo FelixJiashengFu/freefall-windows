@@ -265,25 +265,104 @@ pub fn drive(
             }
         }
         if sent < batch.len() {
+            // Let go of the half-typed key (its down record went out) and of
+            // everything the agent still holds. Windows accepts a prefix of
+            // the release batch: only the held items whose up records were
+            // accepted may leave `held`. Anything it refused stays for the
+            // next release attempt (Esc twice, a failed post, or Drop).
+            let plan = release_plan(held, screen, layout);
             let mut release = dangling;
-            release.extend(release_records(held, screen, layout));
-            held.clear();
-            if !release.is_empty() {
-                send(&release);
+            let prefix = release.len();
+            for item in &plan {
+                release.extend(item.records.iter().cloned());
             }
-            return Err("input: SendInput was blocked part way (UIPI or a secure desktop); held keys released".into());
+            let accepted = if release.is_empty() {
+                0
+            } else {
+                send(&release).min(release.len())
+            };
+            apply_release_result(held, &plan, accepted.saturating_sub(prefix));
+            let kept = held.names();
+            let released_all = accepted == release.len() && kept.is_empty();
+            return Err(if released_all {
+                "input: SendInput was blocked part way (UIPI or a secure desktop); held keys released".into()
+            } else if kept.is_empty() {
+                // The half-typed key's up record (not tracked in held) was refused.
+                "input: SendInput was blocked part way (UIPI or a secure desktop); releasing the half-typed key was blocked too".into()
+            } else {
+                format!(
+                    "input: SendInput was blocked part way (UIPI or a secure desktop); release was blocked too; still held: {}",
+                    kept.join(", ")
+                )
+            });
         }
         i = end;
     }
     Ok(())
 }
 
-/// Records that let go of everything in `held`.
-pub fn release_records(held: &Held, screen: VirtualScreen, layout: &dyn Fn(char) -> Option<i16>) -> Vec<Record> {
+/// One held key or button to let go of, and the records that release it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReleaseItem {
+    pub event: PlannedEvent,
+    pub records: Vec<Record>,
+}
+
+/// Everything in `held` to let go of, in release order (buttons first, then
+/// keys in reverse). A key whose records cannot be built on the current
+/// layout is left out and stays held: the caller must keep it.
+pub fn release_plan(held: &Held, screen: VirtualScreen, layout: &dyn Fn(char) -> Option<i16>) -> Vec<ReleaseItem> {
     held.release_events()
-        .iter()
-        .filter_map(|e| records_with(std::slice::from_ref(e), screen, layout).ok())
-        .flatten()
+        .into_iter()
+        .filter_map(|event| {
+            let records = records_with(std::slice::from_ref(&event), screen, layout).ok()?;
+            (!records.is_empty()).then_some(ReleaseItem { event, records })
+        })
+        .collect()
+}
+
+fn released_name(event: &PlannedEvent) -> Option<String> {
+    match event {
+        PlannedEvent::KeyUp { key } => Some(key.clone()),
+        PlannedEvent::MouseUp { button } => Some(
+            match button {
+                Button::Left => "mouse_left",
+                Button::Right => "mouse_right",
+                Button::Middle => "mouse_middle",
+            }
+            .to_string(),
+        ),
+        _ => None,
+    }
+}
+
+/// Apply what Windows accepted from one release SendInput call to `held`.
+/// SendInput takes a prefix of the records: an item leaves `held` only when
+/// all of its records were accepted; a partly accepted item and everything
+/// after it stay held for the next attempt. Returns the names let go of.
+pub fn apply_release_result(held: &mut Held, plan: &[ReleaseItem], accepted: usize) -> Vec<String> {
+    let mut left = accepted;
+    let mut released = Vec::new();
+    for item in plan {
+        if left < item.records.len() {
+            break;
+        }
+        left -= item.records.len();
+        held.apply(&item.event);
+        if let Some(name) = released_name(&item.event) {
+            released.push(name);
+        }
+    }
+    released
+}
+
+/// Records that let go of everything in `held` whose records can be built.
+/// Kept for callers and tests that only need the flattened records; when the
+/// result matters, use [`release_plan`] with [`apply_release_result`].
+pub fn release_records(held: &Held, screen: VirtualScreen, layout: &dyn Fn(char) -> Option<i16>) -> Vec<Record> {
+    release_plan(held, screen, layout)
+        .into_iter()
+        .flat_map(|item| item.records)
         .collect()
 }
 
@@ -709,6 +788,84 @@ mod tests {
             .is_err()
         );
         assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn a_blocked_release_keeps_only_what_windows_did_not_accept() {
+        let mut held = Held::default();
+        for key in ["control", "shift"] {
+            held.apply(&PlannedEvent::KeyDown { key: key.into() });
+        }
+        let plan = release_plan(&held, SCREEN, &no_layout);
+        assert_eq!(
+            plan.iter().map(|i| i.event.to_string()).collect::<Vec<_>>(),
+            ["key_up shift", "key_up control"]
+        );
+        // The release call was blocked outright: nothing leaves held.
+        assert!(apply_release_result(&mut held, &plan, 0).is_empty());
+        assert_eq!(held.names(), ["control", "shift"]);
+        // On the next attempt Windows accepts only shift: control stays
+        // held for the attempt after that.
+        let plan = release_plan(&held, SCREEN, &no_layout);
+        assert_eq!(apply_release_result(&mut held, &plan, 1), ["shift"]);
+        assert_eq!(held.names(), ["control"]);
+        let plan = release_plan(&held, SCREEN, &no_layout);
+        let n = plan[0].records.len();
+        assert_eq!(apply_release_result(&mut held, &plan, n), ["control"]);
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn a_key_whose_release_cannot_be_built_stays_held() {
+        let mut held = Held::default();
+        held.apply(&PlannedEvent::KeyDown { key: ";".into() });
+        assert!(
+            release_plan(&held, SCREEN, &no_layout).is_empty(),
+            "no layout, no release records: the key cannot be silently dropped"
+        );
+        assert_eq!(held.names(), [";"]);
+        // The layout that pressed the key can still let it go.
+        let us = |c: char| (c == ';').then_some(0x00BAi16);
+        let plan = release_plan(&held, SCREEN, &us);
+        assert_eq!(apply_release_result(&mut held, &plan, plan[0].records.len()), [";"]);
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn a_cut_short_batch_keeps_keys_when_the_release_is_blocked_too() {
+        let mut held = Held::default();
+        held.apply(&PlannedEvent::KeyDown { key: "shift".into() });
+        let events = [
+            PlannedEvent::KeyDown { key: "control".into() },
+            PlannedEvent::Unicode { text: "ab".into() },
+        ];
+        let mut calls = 0;
+        let r = drive(
+            &events,
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |_| {
+                calls += 1;
+                // The batch is cut after two records, then the release call
+                // itself is blocked (UIPI / a secure desktop).
+                if calls == 1 { 2 } else { 0 }
+            },
+            &mut |_| {},
+        );
+        let err = r.unwrap_err();
+        assert!(err.contains("still held"), "{err}");
+        assert_eq!(held.names(), ["shift", "control"]);
+        // The next release attempt (Esc twice, a failed post, or Drop) uses
+        // the keys Windows refused and lets them go.
+        let plan = release_plan(&held, SCREEN, &no_layout);
+        let records: Vec<Record> = plan.iter().flat_map(|i| i.records.clone()).collect();
+        assert_eq!(records.len(), 2);
+        assert_eq!(
+            apply_release_result(&mut held, &plan, records.len()),
+            ["control", "shift"]
+        );
+        assert!(held.is_empty());
     }
 
     #[test]

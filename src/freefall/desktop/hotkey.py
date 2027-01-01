@@ -50,6 +50,7 @@ class GlobalHotkeyFilter(QtCore.QAbstractNativeEventFilter):
     """Intercepts `WM_HOTKEY` on Windows and tracks hold/release state."""
 
     HOTKEY_ID = 0x4646  # 'FF'
+    ALT_HOTKEY_ID = 0x4647  # second slot for a conflict-free re-registration
 
     def __init__(self, on_press, on_release, parent_widget=None):
         super().__init__()
@@ -57,38 +58,73 @@ class GlobalHotkeyFilter(QtCore.QAbstractNativeEventFilter):
         self._on_release = on_release
         self._widget = parent_widget
         self._registered = False
+        self._spec: str | None = None
+        self._current_id = self.HOTKEY_ID
         self._active_vks: tuple[int, ...] = ()
         self._holding = False
         self._poll = QtCore.QTimer()
         self._poll.setInterval(30)
         self._poll.timeout.connect(self._check_release)
 
+    @property
+    def registered_spec(self) -> str | None:
+        """The hotkey that is actually registered, or None."""
+        return self._spec if self._registered else None
+
     def register(self, spec: str) -> bool:
-        self.unregister()
         if sys.platform != "win32" or spec not in HOTKEY_SPECS:
             return False
+        if self._registered and spec == self._spec:
+            return True
         mods, vk, watch_vks = HOTKEY_SPECS[spec]
         hwnd = int(self._widget.winId()) if self._widget is not None else 0
+        if self._registered:
+            # Keep the working registration alive while the new one is tried.
+            candidate_id = self.ALT_HOTKEY_ID if self._current_id == self.HOTKEY_ID else self.HOTKEY_ID
+        else:
+            candidate_id = self.HOTKEY_ID
         try:
-            ok = ctypes.windll.user32.RegisterHotKey(hwnd, self.HOTKEY_ID, mods | MOD_NOREPEAT, vk)
-            if ok:
-                self._registered = True
-                self._active_vks = watch_vks
-                return True
+            ok = ctypes.windll.user32.RegisterHotKey(hwnd, candidate_id, mods | MOD_NOREPEAT, vk)
         except (OSError, ValueError, RuntimeError) as exc:
             log.debug("RegisterHotKey failed for %s: %s", spec, exc)
-        return False
+            return False
+        if not ok:
+            return False
+        if self._registered:
+            self._finish_hold()
+            try:
+                ctypes.windll.user32.UnregisterHotKey(hwnd, self._current_id)
+            except (OSError, ValueError, RuntimeError) as exc:
+                log.debug("UnregisterHotKey failed for the previous hotkey: %s", exc)
+        self._current_id = candidate_id
+        self._registered = True
+        self._spec = spec
+        self._active_vks = watch_vks
+        return True
+
+    def _finish_hold(self) -> None:
+        """Stop release polling and end an active push-to-talk hold, if any."""
+        self._poll.stop()
+        if not self._holding:
+            return
+        self._holding = False
+        try:
+            self._on_release()
+        except Exception:
+            log.exception("Push-to-talk release handler failed")
 
     def unregister(self) -> None:
-        self._poll.stop()
-        self._holding = False
+        self._finish_hold()
         if sys.platform == "win32" and self._registered:
             hwnd = int(self._widget.winId()) if self._widget is not None else 0
             try:
-                ctypes.windll.user32.UnregisterHotKey(hwnd, self.HOTKEY_ID)
+                ctypes.windll.user32.UnregisterHotKey(hwnd, self._current_id)
             except (OSError, ValueError, RuntimeError) as exc:
                 log.debug("UnregisterHotKey failed: %s", exc)
         self._registered = False
+        self._spec = None
+        self._current_id = self.HOTKEY_ID
+        self._active_vks = ()
 
     def nativeEventFilter(self, event_type, message):  # noqa: N802 (Qt override)
         if sys.platform != "win32" or event_type not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
@@ -97,7 +133,7 @@ class GlobalHotkeyFilter(QtCore.QAbstractNativeEventFilter):
             msg = ctypes.cast(int(message), ctypes.POINTER(_Msg)).contents
         except Exception:
             return False, 0
-        if msg.message == WM_HOTKEY and msg.wParam == self.HOTKEY_ID:
+        if self._registered and msg.message == WM_HOTKEY and msg.wParam == self._current_id:
             if not self._holding:
                 self._holding = True
                 self._poll.start()

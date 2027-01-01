@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 One-step local setup and build for Freefall for Windows.
 #>
@@ -52,6 +52,7 @@ if (-not $SkipBuild) {
 
 Write-Host "==> Running freefall doctor..."
 & $VenvPy -m freefall.cli doctor
+if ($LASTEXITCODE -ne 0) { throw "freefall doctor failed (exit $LASTEXITCODE)" }
 
 if ($CreateShortcut) {
     $desktop = [Environment]::GetFolderPath('Desktop')
