@@ -363,9 +363,7 @@ class SettingsDialog(QtWidgets.QDialog):
         star_btn = QtWidgets.QPushButton(tr(self._lang, "star_project"))
         star_btn.setAutoDefault(False)
         star_btn.clicked.connect(
-            lambda: QtGui.QDesktopServices.openUrl(
-                QtCore.QUrl("https://github.com/FelixJiashengFu/freefall-windows")
-            )
+            lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl("https://github.com/FelixJiashengFu/freefall-windows"))
         )
         btns.addWidget(star_btn)
         btns.addStretch(1)
