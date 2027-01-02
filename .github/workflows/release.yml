@@ -80,7 +80,7 @@ jobs:
           FREEFALL_NOTARY_KEY_ID: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_KEY_ID || '' }}
           FREEFALL_NOTARY_ISSUER: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_ISSUER || '' }}
           # Third-party wheels are built on hosted runners and can contain the
-          # generic /Users/runner path. A private HOME keeps the leak check
+          # runner account's home path. A private HOME keeps the leak check
           # focused on this job's paths instead of flagging those wheels.
           HOME: ${{ runner.temp }}/freefall-home
         run: |
@@ -226,6 +226,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Clear the repository assets before downloading release files
+        run: rm -rf assets
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: release-*

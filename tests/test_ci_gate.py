@@ -134,6 +134,9 @@ def test_release_workflow_packages_and_attests_the_windows_client():
     # The release job must not be able to run without the Windows artifact.
     assert "windows-client, msi]" in text
     assert "cargo build --locked --release" in text
+    # Artifact downloads must not merge with the checkout's assets/ images.
+    assert "Clear the repository assets before downloading release files" in text
+    assert "run: rm -rf assets" in text
 
 
 def test_leak_patterns(gate):
