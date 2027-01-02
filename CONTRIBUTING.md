@@ -57,6 +57,17 @@ timeout on every job, no `continue-on-error`. A test that cannot pass on
 Windows yet is skipped by name in `tests/conftest.py` with its reason and
 issue, never the whole job.
 
+## Releasing
+
+Releases are cut from an annotated `vMAJOR.MINOR.PATCH` tag on `main`. The
+Release workflow builds the macOS DMG, the Linux AppImage and
+`Freefall-windows-x64.exe` (the native Windows client), records build
+provenance, computes SHA-256 checksums plus an SPDX SBOM, and creates a
+**draft** GitHub Release. A maintainer checks the draft's assets and notes
+before publishing it. The Windows MSI is built only when the
+`FREEFALL_PY_URL` and `FREEFALL_PY_SHA256` repository variables point at a
+reviewed Python build; it is not part of the v0.1.0 release.
+
 
 ## Rules
 

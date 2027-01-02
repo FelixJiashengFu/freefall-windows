@@ -40,11 +40,12 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+Drive mode needs explicit consent. The headless binary has no consent dialog,
+so `--mode drive` is refused unless the caller passes `--drive-consent`; the
+desktop app shows its dialog and passes that flag through the stdio bridge.
+Never pass it on the user's behalf without their consent. The drive fixes
+above are tested with fakes on any OS and, on the Windows runner, by
+`tests/e2e_windows.rs`.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -73,20 +74,27 @@ appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
 
-## What has never run on real Windows
+## Windows CI coverage
 
-Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
-only been type-checked (`make check-windows`); there was no Windows machine
-and the `windows-latest` CI job is waiting on GitHub Actions billing. The
-first run there is the real test of: capture (monitor and per-window, the
-first-frame wait, resize handling), the WIC JPEG settings, the UIA cache
-request and pattern calls, posted background messages, SendInput, the hooks,
-the fixture's element numbering, and the MSI. The OS-neutral modules listed
-above are fully tested on macOS.
+`windows-latest` runs the Rust workspace tests and the four
+`tests/e2e_windows.rs` end-to-end tests against a real runner desktop, then
+builds the release client and runs the source installer in a clean `.venv`.
+The end-to-end suite starts the brain with a scripted model and the fixture
+app, binds to it in Private mode, exercises UI Automation, screen capture,
+hooks and Esc twice, and checks that the fixture's password value never
+appears in a tree. This is coverage on a CI runner, not proof for every real
+display, DPI or hardware configuration. The OS-neutral modules listed above
+also run on macOS.
 
 ## Packaging
 
-`packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
+The release workflow packages the release build of this client as
+`Freefall-windows-x64.exe` and attaches it to tagged GitHub Releases. The
+headless client is unsigned. The source installer and desktop app remain the
+supported path for Voice/Guide/Drive.
+
+`packaging/build-msi.ps1` is the future Windows desktop installer: it builds
+`Freefall-<version>-x64.msi` (WiX 5, pinned) with
 the release client in `bin\` (added to PATH), a standalone CPython in
 `brain\python\` checked against the SHA-256 you pass, the brain installed into
 it from this checkout with its exactly pinned dependencies (wheels only), and
@@ -97,8 +105,10 @@ the cargo home, pip installs with `--no-compile`, `direct_url.json` and the
 `compileall -s <stage> -p brain\python --invalidation-mode unchecked-hash`,
 the brain runs with `-B`, and the build fails if any staged file still names
 the checkout, the stage folder or the cargo home. It builds a file; it does
-not sign, upload or publish. The `windows-msi` CI job runs it when the
-`FREEFALL_PY_URL` and `FREEFALL_PY_SHA256` repository variables are set.
+not sign, upload or publish. The release workflow's `msi` job runs it when the
+`FREEFALL_PY_URL` and `FREEFALL_PY_SHA256` repository variables are set. The
+MSI is not built or published for v0.1.0: it lacks the PySide6 desktop
+extras and has not been installed on a real machine yet.
 
 ```
 pwsh clients/windows/packaging/build-msi.ps1 -PythonUrl <install_only archive URL> -PythonSha256 <hex>

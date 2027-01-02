@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Freefall for Windows — voice and screen agent, built from source</title>
-<meta name="description" content="Freefall for Windows is an open-source voice and screen agent for Windows 10 and 11. Build from source, try the offline Demo, and use Dry-run, Guide, Background and Drive modes.">
+<title>Freefall for Windows — open-source voice and screen agent</title>
+<meta name="description" content="Freefall for Windows is an open-source voice and screen agent for Windows 10 and 11. Download the native Windows client from Releases or build the PySide6 desktop app from source; try the offline Demo and Dry-run, Guide, Background and Drive modes.">
 <link rel="canonical" href="https://felixjiashengfu.github.io/freefall-windows/">
 <meta name="robots" content="index, follow">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Freefall for Windows">
 <meta property="og:title" content="Freefall for Windows">
-<meta property="og:description" content="Open-source voice and screen agent for Windows 10/11. Source build only; no prebuilt installer is published yet.">
+<meta property="og:description" content="Open-source voice and screen agent for Windows 10/11. Prebuilt native Windows client in tagged Releases; desktop app built from source.">
 <meta property="og:url" content="https://felixjiashengfu.github.io/freefall-windows/">
 <meta property="og:image" content="https://felixjiashengfu.github.io/freefall-windows/og.png">
 <meta property="og:image:width" content="1200">
@@ -43,6 +43,7 @@
       <img class="dark" src="assets/freefall-logo-dark.png" alt="" width="107" height="24">
     </a>
     <nav aria-label="Main">
+      <a href="#releases">Releases</a>
       <a href="#install">Install</a>
       <a href="#modes">Modes</a>
       <a href="#privacy">Privacy</a>
@@ -60,13 +61,13 @@
     <p class="lede">Freefall can look at what is on your screen, explain what to do, and — only when you allow it — use real mouse and keyboard input. This repository adapts the MIT-licensed Freefall project for Windows 10 and 11.</p>
     <p class="actions">
       <a class="btn" href="#install">Build from source</a>
-      <a class="btn secondary" href="https://github.com/FelixJiashengFu/freefall-windows">Source on GitHub</a>
+      <a class="btn secondary" href="https://github.com/FelixJiashengFu/freefall-windows/releases">Download native client</a>
     </p>
     <ul class="pills" aria-label="Project facts">
       <li>Windows 10 / 11</li>
       <li>Python + Rust</li>
       <li>MIT licensed</li>
-      <li>Source build only</li>
+      <li>Desktop from source</li>
     </ul>
   </section>
 
@@ -75,6 +76,7 @@
       <h2>On this page</h2>
       <ol>
         <li><a href="#overview">What this is</a></li>
+        <li><a href="#releases">Releases and downloads</a></li>
         <li><a href="#install">Install from source</a></li>
         <li><a href="#demo">Try the offline Demo</a></li>
         <li><a href="#models">Models and keys</a></li>
@@ -92,9 +94,20 @@
         <h2>What this is</h2>
         <p>Freefall for Windows combines three parts: a Python <strong>brain</strong> that plans tasks and enforces safety checks, a <strong>PySide6 desktop companion</strong> with onboarding, settings, a push-to-talk hotkey and a click-through overlay, and a native <strong>Rust Windows client</strong> for screen capture, UI Automation and input.</p>
         <div class="callout" role="note">
-          <p><strong>No packaged release yet.</strong> This repository currently publishes no official prebuilt installer, MSI download, tag or GitHub Release. Build from a clone using the steps below. The desktop app and the native Windows client are under active development.</p>
+          <p><strong>Desktop app from source, native client from Releases.</strong> Tagged <a href="https://github.com/FelixJiashengFu/freefall-windows/releases">GitHub Releases</a> include the prebuilt native Windows client; the PySide6 desktop app and the brain still build from source. No Windows MSI/desktop installer is published yet.</p>
         </div>
         <p>The demo and settings defaults are offline. A real model is needed for real screen understanding; see <a href="#models">Models and keys</a>.</p>
+      </section>
+
+      <section id="releases">
+        <h2>Releases and downloads</h2>
+        <p><a href="https://github.com/FelixJiashengFu/freefall-windows/releases">GitHub Releases</a> carry the files CI built for a tagged version:</p>
+        <ul>
+          <li><code>Freefall-windows-x64.exe</code> — the prebuilt native Windows client. It still needs a running brain; use the desktop app below or start <code>python -m freefall.cli serve</code> from a source install.</li>
+          <li><code>Freefall-macOS.dmg</code> and <code>Freefall-linux-x86_64.AppImage</code> — builds from the other clients kept in this repository.</li>
+          <li><code>SHA256SUMS</code>, a SPDX SBOM and build-provenance attestations, plus GitHub's automatic source archives.</li>
+        </ul>
+        <p>The Windows executable is not code-signed, so SmartScreen may warn on first launch. Verify downloads against <code>SHA256SUMS</code>. There is no Windows MSI/desktop installer yet.</p>
       </section>
 
       <section id="install">
@@ -208,7 +221,7 @@ cargo test --manifest-path clients\Cargo.toml --locked -p freefall-windows --tes
       <section id="limits">
         <h2>Known limits</h2>
         <ul>
-          <li>There is no official prebuilt installer or release download yet; the only supported path is a source build.</li>
+          <li>There is no Windows MSI/desktop installer yet: use the prebuilt native client from Releases, or build the desktop app from source.</li>
           <li>Drive is a desktop-app feature that requires explicit consent. The headless client requires an explicit consent flag supplied by the caller; it has no consent dialog of its own.</li>
           <li>UIPI limits input and the Esc-twice hook when an elevated window has focus and Freefall is not elevated.</li>
           <li>Freefall sees what is on screen. Close sensitive windows or use Private capture.</li>
@@ -229,6 +242,7 @@ cargo test --manifest-path clients\Cargo.toml --locked -p freefall-windows --tes
     <p>Freefall for Windows · MIT licensed · based on the Freefall project</p>
     <nav aria-label="Repository">
       <a href="https://github.com/FelixJiashengFu/freefall-windows">GitHub</a>
+      <a href="https://github.com/FelixJiashengFu/freefall-windows/releases">Releases</a>
       <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/README.md">README</a>
       <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/SECURITY.md">Security</a>
       <a href="https://github.com/FelixJiashengFu/freefall-windows/blob/main/LICENSE">License</a>
