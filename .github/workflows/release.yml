@@ -79,10 +79,20 @@ jobs:
           FREEFALL_SIGN_ID: ${{ env.HAS_SIGNING == 'true' && secrets.MACOS_SIGN_ID || '' }}
           FREEFALL_NOTARY_KEY_ID: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_KEY_ID || '' }}
           FREEFALL_NOTARY_ISSUER: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_ISSUER || '' }}
-        run: scripts/build_dmg.sh
+          # Third-party wheels are built on hosted runners and can contain the
+          # generic /Users/runner path. A private HOME keeps the leak check
+          # focused on this job's paths instead of flagging those wheels.
+          HOME: ${{ runner.temp }}/freefall-home
+        run: |
+          mkdir -p "$HOME"
+          scripts/build_dmg.sh
       - name: Mount it and prove the app runs its bundled brain
         if: steps.has.outputs.dmg == 'true'
-        run: scripts/check_dmg.sh
+        env:
+          HOME: ${{ runner.temp }}/freefall-home
+        run: |
+          mkdir -p "$HOME"
+          scripts/check_dmg.sh
       - name: Release name
         if: steps.has.outputs.dmg == 'true'
         run: |
